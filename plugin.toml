@@ -1,0 +1,16 @@
+schema = 1
+id = "trajectory-map"
+name = "Trajectory Map"
+version = "0.1.0"
+description = "Live agent trajectory DAG, key decision points, and execution progress tracker (Scheme A native Tern plugin)."
+icon = "flow"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles.css"]
+
+[[blocks]]
+id = "map"
+title = "Trajectory Map"
+icon = "flow"
+files = ["*.traj.jsonl"]
+palette = true

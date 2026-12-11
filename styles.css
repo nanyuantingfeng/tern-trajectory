@@ -1,0 +1,275 @@
+/* Trajectory Map — Pure Native Tern Full-Tab Styling.
+   Includes pixel-aligned clickable SVG hit-box layer (`.tm-hit-layer`) + floating overlay styling.
+   Strictly scoped to `[data-surface='plugin.trajectory-map.map']`. */
+
+.sf-main[data-surface='plugin.trajectory-map.map'] {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	padding: 6px 10px 4px;
+	gap: 6px;
+	overflow: hidden;
+	--sf-block-gap: 6px;
+	--sf-inner-gap: 6px;
+	--cn-gap: 6px;
+}
+
+/* Compact single-row header */
+.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.toolbar'] {
+	flex: 0 0 auto;
+	padding-bottom: 5px;
+	border-bottom: 1px solid var(--l2);
+}
+
+/* Fill remaining full-tab height with 2-column split (Plan & Outcomes | Full Interactive Canvas) */
+.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split {
+	flex: 1 1 0 !important;
+	min-height: 0 !important;
+	height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box {
+	flex: 1 1 0;
+	min-height: 0;
+	height: 100%;
+	box-sizing: border-box;
+	overflow: hidden;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box > .sf-split-pane {
+	min-height: 0;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body {
+	flex: 1 1 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: auto;
+	padding: 6px 8px;
+}
+
+/* Optional bottom step table split inside canvas pane */
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-split[data-dir='col'] {
+	flex: 1 1 0 !important;
+	min-height: 0 !important;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-split[data-dir='col'] > .sf-split-box {
+	flex: 1 1 0;
+	min-height: 0;
+	height: 100%;
+}
+
+/* Dot-grid well behind the live SVG DAG — keeps 1:1 SVG pixel scale with smooth scroll */
+.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well'],
+.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well-shifted'] {
+	background-color: var(--well);
+	background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+	background-size: 16px 16px;
+	border-radius: var(--r-ctl);
+	padding: 10px;
+	align-items: flex-start;
+	min-height: 100%;
+	overflow: auto;
+	cursor: default;
+	transition: padding-right 220ms ease-out;
+}
+
+/* Reserve space for the right floating detail sheet (400px card + 10px inset + 12px gap) so nodes stay unobstructed */
+.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well-shifted'] {
+	padding-right: 422px;
+}
+
+/* Keep SVG at natural 1:1 CSS pixels (never shrink/stretch) so `.tm-hit-box` lands to 0px exact! */
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg'],
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg-lr'] {
+	width: max-content;
+	max-width: none;
+	flex: none;
+	margin: 0 auto;
+	border-radius: var(--r-chip);
+	box-shadow: none;
+	cursor: default;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg-lr'] {
+	margin: 0;
+	align-self: flex-start;
+}
+
+/* Pixel-aligned clickable hit-box overlay inside `.sf-img-over` matching layout_svg.luau constants:
+   NODE_W=200, NODE_H=56, TB(PAD_Y=16, GAP_X=24, GAP_Y=30), LR(PAD_X=22, GAP_X=44, GAP_Y=22) */
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-layer {
+	display: flex;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-tb {
+	flex-direction: column;
+	align-items: center;
+	padding: 16px 22px;
+	gap: 30px;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-row {
+	display: flex;
+	flex-direction: row;
+	justify-content: center;
+	align-items: center;
+	gap: 24px;
+	height: 56px;
+	flex: none;
+	pointer-events: none;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-lr {
+	flex-direction: row;
+	align-items: center;
+	padding: 16px 22px;
+	gap: 44px;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-col {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	gap: 22px;
+	width: 200px;
+	flex: none;
+	pointer-events: none;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box {
+	width: 200px;
+	height: 56px;
+	flex: none;
+	border-radius: 10px;
+	pointer-events: auto;
+	cursor: pointer;
+	background: transparent;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box.user {
+	border-radius: 14px;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box:hover {
+	box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px rgb(from var(--accent) r g b / 16%);
+	background: rgb(from var(--accent) r g b / 5%);
+}
+
+/* Live-mounted SVG typography & active pulse */
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg text {
+	font-family: var(--sans);
+}
+
+/* Distinct USER MESSAGE styling in live-mounted SVG (warm Tern --ink-pen coral hue) */
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-card-bg {
+	fill: light-dark(rgb(from var(--ink-pen) r g b / 9%), rgb(from var(--ink-pen) r g b / 16%));
+	stroke: var(--ink-pen);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user.tm-selected .tm-card-bg {
+	stroke: var(--accent);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-outer {
+	stroke: var(--ink-pen);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-tail {
+	fill: var(--ink-pen);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user.tm-selected .tm-user-tail {
+	fill: var(--accent);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-pill {
+	fill: var(--ink-pen-fill);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-pill-txt {
+	fill: #ffffff;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-meta {
+	fill: var(--ink-pen);
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-edge-user {
+	stroke: var(--ink-pen);
+}
+
+@keyframes tm-pulse-ring {
+	0% {
+		opacity: 0.2;
+		stroke-width: 1.6;
+	}
+	50% {
+		opacity: 0.78;
+		stroke-width: 2.8;
+	}
+	100% {
+		opacity: 0.2;
+		stroke-width: 1.6;
+	}
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-pulse {
+	animation: tm-pulse-ring 1.8s ease-in-out infinite;
+}
+
+.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.plan-pane'] {
+	padding-bottom: 8px;
+}
+
+/* Float the detail sheet cleanly between the top toolbar and bottom dock */
+.sf-layer[data-surface='plugin.trajectory-map.map'] .sf-overlay[data-role='tm.overlay'] {
+	padding: 46px 10px 30px 10px;
+}
+
+/* Output monospace block inside floating layer overlay */
+.sf-layer[data-surface='plugin.trajectory-map.map'] pre.tm-output {
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: var(--r-chip);
+	background: var(--code-bg);
+	border: 1px solid var(--l2);
+	font-family: var(--mono);
+	font-size: 11px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 240px;
+	overflow: auto;
+}
+
+/* Compact single-line dock */
+.sf-dock[data-surface='plugin.trajectory-map.map'] {
+	border-top: 1px solid var(--l2);
+	padding: 3px 10px;
+	font-size: 11px;
+	flex-direction: row;
+	justify-content: space-between;
+	align-items: center;
+}
+
+.sf-dock[data-surface='plugin.trajectory-map.map'] > .sf-text {
+	white-space: nowrap;
+}
