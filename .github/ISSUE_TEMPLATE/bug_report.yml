@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug, rendering issue, or plugin load error in Tern
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open an omp / ACP agent session in Tern
+        2. Click the status bar `Traj` button (or press Cmd+Opt+Shift+M)
+        3. Click a node on the SVG canvas...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / Context
+      options:
+        - macOS (local)
+        - Linux (local)
+        - Windows (local)
+        - Remote host (SSH)
+        - iOS / iPadOS
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Tern & Plugin Version
+      description: Output of `tern --version` and `tern plugin list`
+      placeholder: "Tern 0.x.x / trajectory 0.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Plugin Diagnostics & Logs
+      description: Paste `tern plugin list --json` (for `trajectory`) and any matching lines from `tern.log` / `tern-daemon.log`.
+      render: shell

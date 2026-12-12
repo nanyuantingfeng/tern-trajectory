@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Tern Plugin Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Verify tag matches plugin.toml version
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          python3 - "$TAG" <<'PY'
+          import os, pathlib, sys, tomllib
+
+          tag = sys.argv[1]
+          manifest = tomllib.loads(pathlib.Path("plugin.toml").read_text(encoding="utf-8"))
+          ver = manifest["version"]
+          pid = manifest["id"]
+          expected_tag = f"v{ver}"
+          assert tag == expected_tag, f"Tag {tag!r} does not match plugin.toml version {ver!r} (expected {expected_tag!r})"
+
+          out = pathlib.Path(os.environ["GITHUB_OUTPUT"]) if "GITHUB_OUTPUT" in os.environ else None
+          if out:
+              with out.open("a", encoding="utf-8") as fh:
+                  fh.write(f"tag={tag}\n")
+                  fh.write(f"version={ver}\n")
+                  fh.write(f"plugin_id={pid}\n")
+          print(f"Verified release {tag} for plugin id={pid}")
+          PY
+
+      - name: Package clean plugin archive (for manual & iOS installation)
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PID="${{ steps.meta.outputs.plugin_id }}"
+          STAGE="dist/${PID}"
+          mkdir -p "$STAGE" dist/out
+
+          cp plugin.toml host.luau window.luau reducer.luau schema.luau layout_svg.luau styles.css README.md CHANGELOG.md LICENSE "$STAGE/"
+          cp -r examples "$STAGE/"
+
+          tar -C dist -czf "dist/out/tern-trajectory-${TAG}.tar.gz" "$PID"
+          (cd dist && zip -qr "out/tern-trajectory-${TAG}.zip" "$PID")
+          (cd dist/out && sha256sum "tern-trajectory-${TAG}.tar.gz" "tern-trajectory-${TAG}.zip" > SHA256SUMS.txt)
+          ls -la dist/out
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          python3 - "$VER" <<'PY'
+          import pathlib, re, sys
+
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          notes = m.group(1).strip() if m else ""
+          if not notes:
+              notes = f"Release v{ver}."
+
+          install_block = (
+              "\n\n### Install in Tern\n\n"
+              "```sh\n"
+              "tern plugin install github.com/nanyuantingfeng/tern-trajectory\n"
+              "# Or update an existing install:\n"
+              "tern plugin install github.com/nanyuantingfeng/tern-trajectory --force\n"
+              "```\n\n"
+              "For **iOS / manual installation**, download `tern-trajectory-v" + ver + ".zip`, unzip the `trajectory/` folder, "
+              "and copy it to `On My iPhone/iPad › Tern › Plugins` (or `$(tern plugin dir)` on desktop).\n"
+          )
+          pathlib.Path("dist/release-notes.md").write_text(notes + install_block, encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          gh release create "$TAG" \
+            "dist/out/tern-trajectory-${TAG}.zip" \
+            "dist/out/tern-trajectory-${TAG}.tar.gz" \
+            "dist/out/SHA256SUMS.txt" \
+            --title "Tern Trajectory ${TAG}" \
+            --notes-file dist/release-notes.md

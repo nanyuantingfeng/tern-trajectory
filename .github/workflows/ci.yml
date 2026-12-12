@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-package:
+    name: Validate Tern Plugin Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate manifest, surface scopes, block wiring & example traces
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          manifest_path = root / "plugin.toml"
+          assert manifest_path.is_file(), "plugin.toml is missing"
+
+          manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+
+          allowed_top = {
+              "schema", "id", "name", "version", "description", "icon",
+              "host", "window", "styles", "blocks", "lenses",
+          }
+          unknown_top = set(manifest.keys()) - allowed_top
+          assert not unknown_top, f"Unknown top-level keys in plugin.toml: {sorted(unknown_top)}"
+
+          assert manifest.get("schema") == 1, f"schema must be 1, got {manifest.get('schema')!r}"
+          pid = manifest.get("id", "")
+          assert isinstance(pid, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", pid), f"Invalid plugin id: {pid!r}"
+          assert isinstance(manifest.get("name"), str) and manifest["name"].strip(), "Missing plugin name"
+          assert isinstance(manifest.get("version"), str) and manifest["version"].strip(), "Missing plugin version"
+
+          host_rel = manifest.get("host")
+          window_rel = manifest.get("window")
+          assert host_rel or window_rel, "At least one of host or window entry must be declared"
+
+          def resolve_inside(rel: str) -> pathlib.Path:
+              p = (root / rel).resolve()
+              assert p.is_relative_to(root.resolve()), f"Path escapes package root: {rel}"
+              assert p.is_file(), f"Declared file does not exist: {rel}"
+              return p
+
+          host_src = resolve_inside(host_rel).read_text(encoding="utf-8") if host_rel else ""
+          window_src = resolve_inside(window_rel).read_text(encoding="utf-8") if window_rel else ""
+
+          styles = manifest.get("styles", [])
+          assert isinstance(styles, list), "styles must be a list"
+          total_css_bytes = 0
+          css_texts = []
+          for rel in styles:
+              p = resolve_inside(rel)
+              data = p.read_bytes()
+              total_css_bytes += len(data)
+              css_texts.append((rel, data.decode("utf-8")))
+          assert total_css_bytes <= 256 * 1024, f"styles exceed Tern 256 KiB limit: {total_css_bytes} bytes"
+
+          blocks = manifest.get("blocks", [])
+          declared_blocks = set()
+          allowed_block = {"id", "title", "icon", "files", "palette"}
+          for b in blocks:
+              unknown_b = set(b.keys()) - allowed_block
+              assert not unknown_b, f"Unknown [[blocks]] keys: {sorted(unknown_b)}"
+              bid = b.get("id", "")
+              assert isinstance(bid, str) and bid, "Block missing id"
+              declared_blocks.add(bid)
+
+          defined_blocks = set(re.findall(r'tern\.block\.define\s*\(\s*"([^"]+)"', host_src))
+          assert declared_blocks == defined_blocks, (
+              f"Block mismatch: plugin.toml={sorted(declared_blocks)}, host.luau={sorted(defined_blocks)}"
+          )
+
+          # Verify CSS data-surface selectors match plugin.<id>.<block>
+          expected_surfaces = {f"plugin.{pid}.{b}" for b in declared_blocks}
+          for rel, css in css_texts:
+              found = set(re.findall(r"data-surface\s*=\s*['\"]([^'\"]+)['\"]", css))
+              bad = found - expected_surfaces
+              assert not bad, f"{rel} targets unexpected surface(s) {sorted(bad)}; expected subset of {sorted(expected_surfaces)}"
+
+          # Verify window.luau block references match <id>.<block>
+          expected_kinds = {f"{pid}.{b}" for b in declared_blocks}
+          for kind in re.findall(r'new_block\s*\(\s*"([^"]+)"', window_src):
+              assert kind in expected_kinds, f"window.luau new_block({kind!r}) not in {sorted(expected_kinds)}"
+          for kind in re.findall(r'block\s*=\s*"([^"]+)"', window_src):
+              assert kind in expected_kinds, f"window.luau route block={kind!r} not in {sorted(expected_kinds)}"
+
+          # Verify all *.traj.jsonl example files are valid NDJSON
+          examples = list((root / "examples").glob("*.traj.jsonl"))
+          assert examples, "Expected at least one example *.traj.jsonl file"
+          for ex in examples:
+              lines = [ln.strip() for ln in ex.read_text(encoding="utf-8").splitlines() if ln.strip()]
+              assert lines, f"{ex} is empty"
+              for idx, ln in enumerate(lines, 1):
+                  obj = json.loads(ln)
+                  assert isinstance(obj, dict), f"{ex}:{idx} must be a JSON object"
+
+          print(f"OK: {pid} v{manifest['version']} ({len(declared_blocks)} block(s), {total_css_bytes} B CSS, {len(examples)} trace example(s))")
+          PY
+
+  luau-syntax:
+    name: Luau Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Luau compiler
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/luau-lang/luau/releases/latest \
+            | python3 -c 'import json,sys; assets=json.load(sys.stdin)["assets"]; print(next(a["browser_download_url"] for a in assets if a["name"]=="luau-ubuntu.zip"))')
+          curl -fsSL "$URL" -o /tmp/luau-ubuntu.zip
+          unzip -q /tmp/luau-ubuntu.zip -d /tmp/luau
+          chmod +x /tmp/luau/luau-compile
+
+      - name: Compile-check all Luau sources
+        run: |
+          shopt -s globstar nullglob
+          count=0
+          for f in **/*.luau; do
+            [[ "$(basename "$f")" == "tern.d.luau" ]] && continue
+            echo "Checking $f..."
+            /tmp/luau/luau-compile "$f" > /dev/null
+            count=$((count + 1))
+          done
+          echo "Compiled $count Luau source file(s) with zero syntax errors."

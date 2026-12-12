@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest a new visualization mode, agent capture tier, or Tern integration
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or agent observability gap does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how it should look and behave inside Tern (remember this plugin is strictly read-only and zero-dependency pure Luau).
+    validations:
+      required: true
