@@ -1,8 +1,8 @@
 schema = 1
-id = "trajectory-map"
-name = "Trajectory Map"
+id = "trajectory"
+name = "Trajectory"
 version = "0.1.0"
-description = "Live agent trajectory DAG, key decision points, and execution progress tracker (Scheme A native Tern plugin)."
+description = "Live agent trajectory DAG, key decision points, and execution progress tracker for Tern."
 icon = "flow"
 host = "host.luau"
 window = "window.luau"

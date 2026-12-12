@@ -6,7 +6,7 @@
 --   2. Status bar button (`tern.chrome.status`, appears immediately in `#widgetbar`) AND
 --      dedicated rich hover-card status bar widget (`tern.chrome.widget("trajectory")`).
 --   3. Palette commands opening Trajectory Map in a **new tab** by default (`⌘⌥⇧M`).
---   4. Read-only `tern-trajectory-map://` link router (`focus`, `whiteboard`, `refresh`) & `*.traj.jsonl` route.
+--   4. Read-only `tern-trajectory://` link router (`focus`, `whiteboard`, `refresh`) & `*.traj.jsonl` route.
 
 local schema = require("./schema")
 local reducer = require("./reducer")
@@ -1015,12 +1015,12 @@ tern.chrome.status(function(pane)
 			text = text,
 			icon = "flow",
 			tone = tone,
-			command = "plugin.trajectory-map.open",
+			command = "plugin.trajectory.open",
 		},
 	}
 end)
 
--- 2. Dedicated status bar widget (`trajectory-map/trajectory`) with rich hover card & progress ring/bar
+-- 2. Dedicated status bar widget (`trajectory/trajectory`) with rich hover card & progress ring/bar
 tern.chrome.widget("trajectory", {
 	name = "Trajectory Map",
 	description = "Click to open trajectory in a new tab; hover for live plan progress & agent status",
@@ -1033,7 +1033,7 @@ tern.chrome.widget("trajectory", {
 			icon = "flow",
 			tone = tone,
 			value = val,
-			command = "plugin.trajectory-map.open",
+			command = "plugin.trajectory.open",
 			card = rows,
 		}
 	end,
@@ -1044,10 +1044,10 @@ tern.on("widget_action", function(ev, cx)
 		return false
 	end
 	if ev.act == "open_demo" then
-		cx:new_block("trajectory-map.map", { "--demo" }, "tab")
+		cx:new_block("trajectory.map", { "--demo" }, "tab")
 		return true
 	elseif ev.act == "open_run" and type(ev.row) == "string" then
-		cx:new_block("trajectory-map.map", { ev.row }, "tab")
+		cx:new_block("trajectory.map", { ev.row }, "tab")
 		return true
 	elseif ev.act == "focus_run" and type(ev.row) == "string" then
 		local pid = tonumber(string.match(ev.row, "^pane:(%d+)$"))
@@ -1061,7 +1061,7 @@ end)
 
 -- Read-only link router for Host Block -> Window Half actions
 tern.route.link(function(link, cx)
-	local rest = string.match(link.url, "^tern%-trajectory%-map://(.+)$")
+	local rest = string.match(link.url, "^tern%-trajectory://(.+)$")
 	if not rest then
 		return nil
 	end
@@ -1116,7 +1116,7 @@ end)
 -- File route: opening `*.traj.jsonl` launches Trajectory Map directly
 tern.route.open(function(req, _cx)
 	if string.match(string.lower(req.path), "%.traj%.jsonl$") and req.how ~= "replace" then
-		return { block = "trajectory-map.map", args = { req.path } }
+		return { block = "trajectory.map", args = { req.path } }
 	end
 	return nil
 end)
@@ -1134,7 +1134,7 @@ tern.command({
 		if focused and cached_entries[focused] then
 			args = { "pane:" .. tostring(focused) }
 		end
-		cx:new_block("trajectory-map.map", args, "tab")
+		cx:new_block("trajectory.map", args, "tab")
 	end,
 })
 
@@ -1143,7 +1143,7 @@ tern.command({
 	title = "Open Trajectory Map (Demo 1+3+1)",
 	icon = "sparkle",
 	run = function(cx)
-		cx:new_block("trajectory-map.map", { "--demo" }, "tab")
+		cx:new_block("trajectory.map", { "--demo" }, "tab")
 	end,
 })
 

@@ -224,7 +224,7 @@ tern.on("pane_exited", function(ev, _cx)
 end)
 
 -- ============================================================================
--- Native Plugin Block: `trajectory-map.map`
+-- Native Plugin Block: `trajectory.map`
 -- ============================================================================
 
 type MapState = {
@@ -1191,7 +1191,7 @@ local function build_dock(state: MapState, graph: TrajectoryGraph): Node
 end
 
 local function open_window_action(cx: BlockCx, path: string, win: string?)
-	local url = "tern-trajectory-map://" .. path
+	local url = "tern-trajectory://" .. path
 	if win then
 		cx:open(url, { window = win })
 	else

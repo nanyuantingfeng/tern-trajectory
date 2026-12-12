@@ -1,8 +1,8 @@
 /* Trajectory Map — Pure Native Tern Full-Tab Styling.
    Includes pixel-aligned clickable SVG hit-box layer (`.tm-hit-layer`) + floating overlay styling.
-   Strictly scoped to `[data-surface='plugin.trajectory-map.map']`. */
+   Strictly scoped to `[data-surface='plugin.trajectory.map']`. */
 
-.sf-main[data-surface='plugin.trajectory-map.map'] {
+.sf-main[data-surface='plugin.trajectory.map'] {
 	display: flex;
 	flex-direction: column;
 	height: 100%;
@@ -16,14 +16,14 @@
 }
 
 /* Compact single-row header */
-.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.toolbar'] {
+.sf-main[data-surface='plugin.trajectory.map'] [data-role='tm.toolbar'] {
 	flex: 0 0 auto;
 	padding-bottom: 5px;
 	border-bottom: 1px solid var(--l2);
 }
 
 /* Fill remaining full-tab height with 2-column split (Plan & Outcomes | Full Interactive Canvas) */
-.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split {
+.sf-main[data-surface='plugin.trajectory.map'] > .sf-split {
 	flex: 1 1 0 !important;
 	min-height: 0 !important;
 	height: 0;
@@ -32,7 +32,7 @@
 	overflow: hidden;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box {
+.sf-main[data-surface='plugin.trajectory.map'] > .sf-split > .sf-split-box {
 	flex: 1 1 0;
 	min-height: 0;
 	height: 100%;
@@ -40,7 +40,7 @@
 	overflow: hidden;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box > .sf-split-pane {
+.sf-main[data-surface='plugin.trajectory.map'] > .sf-split > .sf-split-box > .sf-split-pane {
 	min-height: 0;
 	height: 100%;
 	display: flex;
@@ -48,7 +48,7 @@
 	overflow: hidden;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] > .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body {
+.sf-main[data-surface='plugin.trajectory.map'] > .sf-split > .sf-split-box > .sf-split-pane > .sf-split-body {
 	flex: 1 1 0;
 	min-height: 0;
 	display: flex;
@@ -58,7 +58,7 @@
 }
 
 /* Optional bottom step table split inside canvas pane */
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-split[data-dir='col'] {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-split[data-dir='col'] {
 	flex: 1 1 0 !important;
 	min-height: 0 !important;
 	height: 100%;
@@ -66,15 +66,15 @@
 	flex-direction: column;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-split[data-dir='col'] > .sf-split-box {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-split[data-dir='col'] > .sf-split-box {
 	flex: 1 1 0;
 	min-height: 0;
 	height: 100%;
 }
 
 /* Dot-grid well behind the live SVG DAG — keeps 1:1 SVG pixel scale with smooth scroll */
-.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well'],
-.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well-shifted'] {
+.sf-main[data-surface='plugin.trajectory.map'] [data-role='tm.canvas-well'],
+.sf-main[data-surface='plugin.trajectory.map'] [data-role='tm.canvas-well-shifted'] {
 	background-color: var(--well);
 	background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
 	background-size: 16px 16px;
@@ -88,13 +88,13 @@
 }
 
 /* Reserve space for the right floating detail sheet (400px card + 10px inset + 12px gap) so nodes stay unobstructed */
-.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.canvas-well-shifted'] {
+.sf-main[data-surface='plugin.trajectory.map'] [data-role='tm.canvas-well-shifted'] {
 	padding-right: 422px;
 }
 
 /* Keep SVG at natural 1:1 CSS pixels (never shrink/stretch) so `.tm-hit-box` lands to 0px exact! */
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg'],
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg-lr'] {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-image[data-role='tm.dag-svg'],
+.sf-main[data-surface='plugin.trajectory.map'] .sf-image[data-role='tm.dag-svg-lr'] {
 	width: max-content;
 	max-width: none;
 	flex: none;
@@ -104,28 +104,28 @@
 	cursor: default;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-image[data-role='tm.dag-svg-lr'] {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-image[data-role='tm.dag-svg-lr'] {
 	margin: 0;
 	align-self: flex-start;
 }
 
 /* Pixel-aligned clickable hit-box overlay inside `.sf-img-over` matching layout_svg.luau constants:
    NODE_W=200, NODE_H=56, TB(PAD_Y=16, GAP_X=24, GAP_Y=30), LR(PAD_X=22, GAP_X=44, GAP_Y=22) */
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-layer {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-layer {
 	display: flex;
 	width: 100%;
 	height: 100%;
 	pointer-events: none;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-tb {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-tb {
 	flex-direction: column;
 	align-items: center;
 	padding: 16px 22px;
 	gap: 30px;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-row {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-row {
 	display: flex;
 	flex-direction: row;
 	justify-content: center;
@@ -136,14 +136,14 @@
 	pointer-events: none;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-lr {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-lr {
 	flex-direction: row;
 	align-items: center;
 	padding: 16px 22px;
 	gap: 44px;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-col {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-col {
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
@@ -154,7 +154,7 @@
 	pointer-events: none;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box {
 	width: 200px;
 	height: 56px;
 	flex: none;
@@ -164,55 +164,55 @@
 	background: transparent;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box.user {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box.user {
 	border-radius: 14px;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .tm-hit-box:hover {
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box:hover {
 	box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px rgb(from var(--accent) r g b / 16%);
 	background: rgb(from var(--accent) r g b / 5%);
 }
 
 /* Live-mounted SVG typography & active pulse */
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg text {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg text {
 	font-family: var(--sans);
 }
 
 /* Distinct USER MESSAGE styling in live-mounted SVG (warm Tern --ink-pen coral hue) */
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-card-bg {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-card-bg {
 	fill: light-dark(rgb(from var(--ink-pen) r g b / 9%), rgb(from var(--ink-pen) r g b / 16%));
 	stroke: var(--ink-pen);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user.tm-selected .tm-card-bg {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user.tm-selected .tm-card-bg {
 	stroke: var(--accent);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-outer {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-outer {
 	stroke: var(--ink-pen);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-tail {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-tail {
 	fill: var(--ink-pen);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user.tm-selected .tm-user-tail {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user.tm-selected .tm-user-tail {
 	fill: var(--accent);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-pill {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-pill {
 	fill: var(--ink-pen-fill);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-pill-txt {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-pill-txt {
 	fill: #ffffff;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-node-user .tm-user-meta {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-meta {
 	fill: var(--ink-pen);
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-edge-user {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-edge-user {
 	stroke: var(--ink-pen);
 }
 
@@ -231,21 +231,21 @@
 	}
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] .sf-img-svg .tm-pulse {
+.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-pulse {
 	animation: tm-pulse-ring 1.8s ease-in-out infinite;
 }
 
-.sf-main[data-surface='plugin.trajectory-map.map'] [data-role='tm.plan-pane'] {
+.sf-main[data-surface='plugin.trajectory.map'] [data-role='tm.plan-pane'] {
 	padding-bottom: 8px;
 }
 
 /* Float the detail sheet cleanly between the top toolbar and bottom dock */
-.sf-layer[data-surface='plugin.trajectory-map.map'] .sf-overlay[data-role='tm.overlay'] {
+.sf-layer[data-surface='plugin.trajectory.map'] .sf-overlay[data-role='tm.overlay'] {
 	padding: 46px 10px 30px 10px;
 }
 
 /* Output monospace block inside floating layer overlay */
-.sf-layer[data-surface='plugin.trajectory-map.map'] pre.tm-output {
+.sf-layer[data-surface='plugin.trajectory.map'] pre.tm-output {
 	margin: 0;
 	padding: 6px 8px;
 	border-radius: var(--r-chip);
@@ -261,7 +261,7 @@
 }
 
 /* Compact single-line dock */
-.sf-dock[data-surface='plugin.trajectory-map.map'] {
+.sf-dock[data-surface='plugin.trajectory.map'] {
 	border-top: 1px solid var(--l2);
 	padding: 3px 10px;
 	font-size: 11px;
@@ -270,6 +270,6 @@
 	align-items: center;
 }
 
-.sf-dock[data-surface='plugin.trajectory-map.map'] > .sf-text {
+.sf-dock[data-surface='plugin.trajectory.map'] > .sf-text {
 	white-space: nowrap;
 }
