@@ -14,17 +14,19 @@ No compilation, no external runtime, and no background sidecar — install strai
 ## Features
 
 - **Passive Live Capture (Strictly Read-Only)**: Observes active Tern `omp` and ACP agent panes via `cx.session:surface(pane)`, falls back to shell command hooks (`command_started` / `command_finished`), and ingests external `*.traj.jsonl` traces. Never writes to agent panes or interferes with agent execution.
-- **Full-Tab Two-Column Workspace**: Opens in a new tab by default (`⌘⌥⇧M` or status bar click):
-  - **Left pane (25%)**: Live progress bar, agent metadata, phased `Execution Plan` checklist, `Outcome Summary`, `Verifications`, and `Files Changed`.
-  - **Right pane (75%)**: Dot-grid interactive canvas rendering a theme-aware SVG DAG (light/dark reactive via Tern CSS variables).
+- **Full-Tab & Beside Split Workspaces**: Opens in a new tab (`⌘⌥⇧M` or status bar click) or beside the active agent (`Open Trajectory Map (Beside)` with **`Follow`** mode auto-tracking the focused pane):
+  - **Left pane (25%)**: Live progress bar, Session / Repo / Agent metadata, phased `Execution Plan` checklist, `Outcome Summary`, `Verifications`, and `Files Changed`.
+  - **Right pane (75%)**: Dot-grid interactive canvas rendering a theme-aware SVG DAG (light/dark reactive via Tern CSS variables). Narrow splits automatically stack the full-width canvas above the plan panel.
+- **Session-Aligned Run Switcher**: Run titles match Tern's tab bar 1:1, defaulting to the current Tern Session in stable tab order with one-click expansion to other sessions (`s`).
 - **Distinct User Message Nodes**: Multi-turn user prompts are retained across all filter views (`Plan`, `All`, `Dec`) and rendered as speech-bubble cards with dashed outlines and Tern's `--ink-pen` user tint.
 - **Clickable Canvas & Floating Detail Sheet**: Every SVG node carries a 1:1 pixel-aligned hit-box with a native `hovercard` preview. Clicking any node opens a right-hand floating glass `overlay` sheet (full rationale, connected DAG edge jumps, folded step trace, diff, and output):
-  - Switching nodes updates the detail sheet **in place** with zero close/reopen flicker.
+  - Pure-CSS node selection updates the highlight ring and detail sheet **in place** with zero SVG rebuilds, zero disk IO, and zero flicker.
   - Opening the detail sheet smoothly shifts the canvas left to avoid covering nodes.
   - Clicking empty canvas space, `×`, or pressing `Esc` dismisses the sheet (fullscreen image zoom is disabled).
+- **Zero-Write Idle Capture**: When no `trajectory.map` block is open, background capture runs in lightweight metadata-only mode with zero disk writes; semantic content hashing avoids redundant writes while open.
 - **Status Bar & Hover Widget**:
   - Zero-config clickable status segment (`tern.chrome.status`) in `#widgetbar` beside `Projects`.
-  - Optional dedicated widget (`trajectory/trajectory` via **Edit widgets…**) with progress ring/bar and rich hover card listing active agents with one-click **Map** / **Focus** actions.
+  - Optional dedicated widget (`trajectory/trajectory` via **Edit widgets…**) with progress ring/bar and rich hover card listing active agents with one-click **Map** / **Beside** / **Focus** actions.
 - **Tern Whiteboard Export**: Export any trajectory DAG into a native Tern Whiteboard tab (`w` or palette command) for freehand annotation.
 - **Built-In Interactive Demo**: Explore a multi-turn `1+3+1` parallel fan-out, approval gate, and rework cycle without needing an active agent.
 
@@ -105,6 +107,7 @@ Because this plugin uses both halves:
 | Command | Command ID | Shortcut | Behavior |
 | --- | --- | --- | --- |
 | **Open Trajectory Map** | `plugin.trajectory.open` | `⌘⌥⇧M` (`cmd+alt+shift+m`) | Opens the focused agent's trajectory (or latest run) in a new tab |
+| **Open Trajectory Map (Beside)** | `plugin.trajectory.open-beside` | — | Opens a 45% right split beside the current agent with `Follow` enabled |
 | **Open Trajectory Map (Demo 1+3+1)** | `plugin.trajectory.demo` | — | Opens the built-in multi-turn parallel DAG simulation in a new tab |
 | **Export Focused Agent Trajectory to Whiteboard** | `plugin.trajectory.export-whiteboard` | — | Exports the focused agent's trajectory into a native Tern Whiteboard tab |
 
@@ -122,6 +125,8 @@ Because this plugin uses both halves:
 | **Click empty canvas** / `Esc` | Close floating detail sheet |
 | `Enter` | Toggle floating detail sheet for selected node |
 | `j` / `k` or Arrow keys | Step selection forward / backward through trajectory nodes |
+| `s` | Toggle switcher scope between **Current Session** and **All Sessions** |
+| `a` | Toggle **Follow** mode (auto-follow focused agent pane) |
 | `p` | Toggle **Plan & Outcomes** vs **All** view |
 | `d` | Toggle **Key Decisions Only** view |
 | `f` | Toggle folding of consecutive read/search steps |

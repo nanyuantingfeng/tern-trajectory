@@ -1,7 +1,7 @@
 schema = 1
 id = "trajectory"
 name = "Trajectory"
-version = "0.1.0"
+version = "0.2.0"
 description = "Live agent trajectory DAG, key decision points, and execution progress tracker for Tern."
 icon = "flow"
 host = "host.luau"

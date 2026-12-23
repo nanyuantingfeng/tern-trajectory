@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- **Session-Aware Run Switcher & Title Alignment**:
+  - Resolves Tern Session, Tab (`tab_name`), Pane (`pane_title`), `tab_pos`, and repository metadata (`repo_name`) so run titles match Tern's tab bar 1:1 instead of showing mismatched OSC/chat titles.
+  - Groups runs by Tern Session in the switcher dropdown, defaulting to `Current · <Session>` sorted stably by tab position, with one-click `Show other sessions` (`s`) toggle.
+  - Displays current `Session`, `Repo`, and original `pane_title` context in the left panel.
+- **Beside Split & Follow Focused Mode**:
+  - Added palette command **Open Trajectory Map (Beside)** (`plugin.trajectory.open-beside`) and hover-widget `Beside` button to open a 45% right split with **`Follow`** (`a`) enabled by default, automatically following whichever agent pane is focused.
+  - Adaptive narrow-pane layout (`< 72` cols) stacks the full-width DAG canvas above the Execution Plan / Outcomes section and trims footer/overlay chrome to prevent overlap.
+- **On-Demand Surface Capture**:
+  - Clicking an uncaptured agent in the switcher triggers immediate capture via `tern-trajectory://capture?pane=<id>`.
+
+### Changed
+
+- **Zero-Redraw Pure-CSS Node Selection**:
+  - Moved active node selection styling from SVG regeneration to CSS (`.tm-hit-box.sel`), eliminating disk reads, reducer passes, SVG rebuilds, and `cx:blob` uploads when clicking nodes, stepping with `j`/`k`, or using `Prev`/`Next`.
+  - Switching `TB`/`LR` layout now reuses the in-memory graph without re-reading disk state.
+- **Zero-Write Idle Capture & Semantic Hashing**:
+  - Excluded `updated_at` timestamps from run/index SHA-256 content hashes and added two-level hash short-circuiting in `host.luau` so unchanged runs trigger zero disk writes and zero re-renders.
+  - When no `trajectory.map` block is open, `window.luau` drops to a 3s metadata-only cycle (zero `surface()` / `transcript()` reads and zero disk writes) while keeping the status bar and hover widget live.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
@@ -30,5 +53,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Repository Infrastructure**:
   - MIT `LICENSE`, `.editorconfig`, `.gitignore`, GitHub issue/PR templates, zero-build GitHub Actions CI (`ci.yml`), and tag-driven GitHub Release packaging workflow (`release.yml`).
 
-[Unreleased]: https://github.com/nanyuantingfeng/tern-trajectory/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nanyuantingfeng/tern-trajectory/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nanyuantingfeng/tern-trajectory/compare/dc90429...v0.2.0
 [0.1.0]: https://github.com/nanyuantingfeng/tern-trajectory/releases/tag/v0.1.0
