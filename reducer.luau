@@ -645,6 +645,11 @@ function M.reduce(run: RunRecord, opts: ReduceOptions?): TrajectoryGraph
 	return {
 		run_id = run.run_id,
 		title = run.title,
+		tab_name = run.tab_name,
+		pane_title = run.pane_title,
+		session_id = run.session_id,
+		session_name = run.session_name,
+		repo_name = run.repo_name,
 		source = run.source,
 		pane = run.pane,
 		cwd = run.cwd,

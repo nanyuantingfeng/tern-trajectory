@@ -133,6 +133,11 @@ export type RunOutcomes = {
 export type TrajectoryGraph = {
 	run_id: string,
 	title: string,
+	tab_name: string?,
+	pane_title: string?,
+	session_id: number?,
+	session_name: string?,
+	repo_name: string?,
 	source: "live-omp" | "live-acp" | "jsonl" | "shell" | "demo",
 	pane: number?,
 	cwd: string?,
@@ -151,6 +156,11 @@ export type TrajectoryGraph = {
 export type RunRecord = {
 	run_id: string,
 	title: string,
+	tab_name: string?,
+	pane_title: string?,
+	session_id: number?,
+	session_name: string?,
+	repo_name: string?,
 	source: "live-omp" | "live-acp" | "jsonl" | "shell" | "demo",
 	pane: number?,
 	cwd: string?,
@@ -243,6 +253,15 @@ end
 export type RunIndexEntry = {
 	run_id: string,
 	title: string,
+	tab_name: string?,
+	pane_title: string?,
+	session_id: number?,
+	session_name: string?,
+	tab_id: number?,
+	tab_pos: number?,
+	repo_name: string?,
+	is_current_session: boolean?,
+	content_hash: string?,
 	source: string,
 	pane: number?,
 	cwd: string?,
@@ -260,6 +279,22 @@ export type RunIndexEntry = {
 	files_count: number?,
 	verifications_count: number?,
 }
+
+--- Extracts the trailing directory/repository basename from an absolute path.
+function M.repo_name(path: string?): string?
+	if not path or path == "" then
+		return nil
+	end
+	local clean = string.gsub(path, "/+$", "")
+	if clean == "" then
+		return nil
+	end
+	local last = string.match(clean, "([^/]+)$")
+	if last and last ~= "" then
+		return last
+	end
+	return nil
+end
 
 --- Safely converts a value that may be `nil` or `tern.json.null` into a non-empty string or nil.
 function M.as_str(v: any): string?

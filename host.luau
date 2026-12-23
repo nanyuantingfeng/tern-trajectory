@@ -131,26 +131,81 @@ local function shell_run_for(pane: number): { title: string, cwd: string?, event
 	return r
 end
 
-local function load_index_entries(): { RunIndexEntry }
-	local parsed = read_json_file(INDEX_FILE, 512 * 1024)
-	if type(parsed) ~= "table" or type(parsed.runs) ~= "table" then
-		return {}
+type IndexSnapshot = {
+	raw_hash: string,
+	runs: { RunIndexEntry },
+	current_session_id: number?,
+	current_session_name: string?,
+	focused_pane: number?,
+	last_agent_pane: number?,
+	map_sessions: { [string]: number },
+}
+
+local function read_index_raw(): (string?, string)
+	if not tern.fs.exists(INDEX_FILE) then
+		return nil, ""
 	end
+	local ok, raw = pcall(tern.fs.read, INDEX_FILE, 512 * 1024)
+	if not ok or type(raw) ~= "string" or raw == "" then
+		return nil, ""
+	end
+	return raw, tern.sha256(raw)
+end
+
+local function decode_index_snapshot(raw: string?, raw_hash: string): IndexSnapshot
+	local empty: IndexSnapshot = {
+		raw_hash = raw_hash,
+		runs = {},
+		current_session_id = nil,
+		current_session_name = nil,
+		focused_pane = nil,
+		last_agent_pane = nil,
+		map_sessions = {},
+	}
+	if not raw or raw == "" then
+		return empty
+	end
+	local dok, parsed = pcall(tern.json.decode, raw)
+	if not dok or type(parsed) ~= "table" then
+		return empty
+	end
+
 	local entries: { RunIndexEntry } = {}
-	for _, item in parsed.runs do
-		if type(item) == "table" and type(item.run_id) == "string" and type(item.file) == "string" then
-			table.insert(entries, item :: RunIndexEntry)
+	if type(parsed.runs) == "table" then
+		for _, item in parsed.runs do
+			if type(item) == "table" and type(item.run_id) == "string" and type(item.file) == "string" then
+				table.insert(entries, item :: RunIndexEntry)
+			end
 		end
 	end
-	table.sort(entries, function(a, b)
-		local aw = if a.state == "working" or a.state == "waiting_input" then 1 else 0
-		local bw = if b.state == "working" or b.state == "waiting_input" then 1 else 0
-		if aw ~= bw then
-			return aw > bw
+
+	local map_sessions: { [string]: number } = {}
+	if type(parsed.map_sessions) == "table" then
+		for k, v in parsed.map_sessions do
+			if type(k) == "string" and type(v) == "number" then
+				map_sessions[k] = v
+			end
 		end
-		return (a.updated_at or 0) > (b.updated_at or 0)
-	end)
-	return entries
+	end
+
+	return {
+		raw_hash = raw_hash,
+		runs = entries,
+		current_session_id = schema.as_num(parsed.current_session_id),
+		current_session_name = schema.as_str(parsed.current_session_name),
+		focused_pane = schema.as_num(parsed.focused_pane),
+		last_agent_pane = schema.as_num(parsed.last_agent_pane),
+		map_sessions = map_sessions,
+	}
+end
+
+local function open_window_action(cx: BlockCx, path: string, win: string?)
+	local url = "tern-trajectory://" .. path
+	if win then
+		cx:open(url, { window = win })
+	else
+		cx:open(url)
+	end
 end
 
 local function list_ingest_files(): { string }
@@ -234,6 +289,11 @@ type MapState = {
 	overlay_open: boolean,
 	show_steps: boolean,
 	follow_latest: boolean,
+	follow_focused: boolean,
+	session_scope: "session" | "all",
+	my_session_id: number?,
+	my_session_name: string?,
+	last_agent_pane: number?,
 	fold_reads: boolean,
 	plan_outcomes_only: boolean,
 	decisions_only: boolean,
@@ -249,12 +309,154 @@ type MapState = {
 	svg_blob: string?,
 	svg_w: number,
 	svg_h: number,
+	last_index_raw_hash: string?,
+	last_ingest_sig: string?,
+	active_run_hash: string?,
 	last_signature: string?,
+	capture_requested: { [number]: number },
 	last_window: string?,
 	stopped: boolean,
 }
 
-local function load_active_run(state: MapState): RunRecord
+local function entry_in_my_session(state: MapState, entry: RunIndexEntry): boolean
+	if state.my_session_id ~= nil then
+		return entry.session_id == state.my_session_id
+	end
+	return entry.is_current_session == true
+end
+
+local function sort_runs_stable(state: MapState, entries: { RunIndexEntry })
+	-- Deterministic order matching Tern's Session & Tab bar (never jumps on background poll)
+	table.sort(entries, function(a, b)
+		local am = if entry_in_my_session(state, a) then 1 else 0
+		local bm = if entry_in_my_session(state, b) then 1 else 0
+		if am ~= bm then
+			return am > bm
+		end
+		local as = a.session_name or ""
+		local bs = b.session_name or ""
+		if as ~= bs then
+			return as < bs
+		end
+		local at = a.tab_pos or 9999
+		local bt = b.tab_pos or 9999
+		if at ~= bt then
+			return at < bt
+		end
+		return (a.pane or 0) < (b.pane or 0)
+	end)
+end
+
+local function find_entry_by_run_id(entries: { RunIndexEntry }, rid: string): RunIndexEntry?
+	for _, entry in entries do
+		if entry.run_id == rid then
+			return entry
+		end
+	end
+	return nil
+end
+
+local function pick_default_live_entry(state: MapState): RunIndexEntry?
+	if #state.runs_index == 0 then
+		return nil
+	end
+	if state.last_agent_pane then
+		local le = find_entry_by_run_id(state.runs_index, "pane:" .. tostring(state.last_agent_pane))
+		if le and (state.session_scope == "all" or entry_in_my_session(state, le)) then
+			return le
+		end
+	end
+	for _, e in state.runs_index do
+		if entry_in_my_session(state, e) then
+			return e
+		end
+	end
+	return state.runs_index[1]
+end
+
+local function request_pane_capture(state: MapState, cx: BlockCx, pane_id: number)
+	local now_ms = math.floor(tern.now())
+	local prev = state.capture_requested[pane_id]
+	if prev and (now_ms - prev) < 3500 then
+		return
+	end
+	state.capture_requested[pane_id] = now_ms
+	open_window_action(cx, "capture?pane=" .. tostring(pane_id), state.last_window)
+end
+
+local function normalize_run_source(src: string?): "live-omp" | "live-acp" | "jsonl" | "shell" | "demo"
+	if src == "live-acp" then
+		return "live-acp"
+	elseif src == "jsonl" then
+		return "jsonl"
+	elseif src == "shell" then
+		return "shell"
+	elseif src == "demo" then
+		return "demo"
+	end
+	return "live-omp"
+end
+
+local function normalize_run_state(st: string?): "idle" | "working" | "waiting_input" | "done" | "error" | "exited"
+	if st == "working" or st == "waiting_input" or st == "done" or st == "error" or st == "exited" then
+		return st
+	end
+	return "idle"
+end
+
+local function load_entry_record(state: MapState, cx: BlockCx, entry: RunIndexEntry, now_ms: number): RunRecord
+	local parsed = read_json_file(RUNS_DIR .. "/" .. entry.file, 2 * 1024 * 1024)
+	if type(parsed) == "table" and type(parsed.events) == "table" then
+		local rec = parsed :: RunRecord
+		-- Overlay freshest Tab/Session/Title metadata from index even before next deep capture
+		rec.title = entry.title
+		rec.tab_name = entry.tab_name
+		rec.pane_title = entry.pane_title
+		rec.session_id = entry.session_id
+		rec.session_name = entry.session_name
+		rec.repo_name = entry.repo_name
+		return rec
+	end
+
+	-- Pane has not been deep-captured yet (idle-gated): trigger on-demand capture and show immediate metadata
+	if entry.pane then
+		request_pane_capture(state, cx, entry.pane)
+	end
+	local st = normalize_run_state(entry.state)
+	local ev_st: schema.NodeStatus = if st == "working"
+		then "running"
+		elseif st == "waiting_input" then "waiting"
+		else "pending"
+	return {
+		run_id = entry.run_id,
+		title = entry.title,
+		tab_name = entry.tab_name,
+		pane_title = entry.pane_title,
+		session_id = entry.session_id,
+		session_name = entry.session_name,
+		repo_name = entry.repo_name,
+		source = normalize_run_source(entry.source),
+		pane = entry.pane,
+		cwd = entry.cwd,
+		agent = entry.agent,
+		model = entry.model,
+		state = st,
+		updated_at = entry.updated_at or now_ms,
+		events = {
+			{
+				node_id = "sync-" .. tostring(entry.pane or 0),
+				pane = entry.pane,
+				kind = "prompt",
+				title = schema.truncate(entry.pane_title or entry.title, 44),
+				detail = "Syncing live trajectory from pane…",
+				status = ev_st,
+				model = entry.model,
+			},
+		},
+	}
+end
+
+local function load_active_run(state: MapState, cx: BlockCx): RunRecord
 	local now_ms = math.floor(tern.now())
 	local rid = state.selected_run_id
 
@@ -276,13 +478,9 @@ local function load_active_run(state: MapState): RunRecord
 		end
 	end
 
-	for _, entry in state.runs_index do
-		if entry.run_id == rid then
-			local parsed = read_json_file(RUNS_DIR .. "/" .. entry.file, 2 * 1024 * 1024)
-			if type(parsed) == "table" and type(parsed.events) == "table" then
-				return parsed :: RunRecord
-			end
-		end
+	local direct = find_entry_by_run_id(state.runs_index, rid)
+	if direct then
+		return load_entry_record(state, cx, direct, now_ms)
 	end
 
 	local spane = tonumber(string.match(rid, "^shell:(%d+)$"))
@@ -301,13 +499,10 @@ local function load_active_run(state: MapState): RunRecord
 		}
 	end
 
-	if #state.runs_index > 0 then
-		local first = state.runs_index[1]
-		local parsed = read_json_file(RUNS_DIR .. "/" .. first.file, 2 * 1024 * 1024)
-		if type(parsed) == "table" and type(parsed.events) == "table" then
-			state.selected_run_id = first.run_id
-			return parsed :: RunRecord
-		end
+	local fallback = pick_default_live_entry(state)
+	if fallback then
+		state.selected_run_id = fallback.run_id
+		return load_entry_record(state, cx, fallback, now_ms)
 	end
 
 	state.selected_run_id = "demo-pkce"
@@ -326,11 +521,137 @@ local function find_node(graph: TrajectoryGraph, id: string?): (TrajectoryNode?,
 	return nil, nil
 end
 
-local function sync_graph_and_svg(state: MapState, cx: BlockCx): boolean
-	state.runs_index = load_index_entries()
-	state.ingest_files = list_ingest_files()
+--- Re-renders SVG from cached graph only (0 disk reads, 0 reducer calls) — used on TB/LR flip.
+local function rebuild_svg_only(state: MapState, cx: BlockCx)
+	local graph = state.current_graph
+	if not graph then
+		return
+	end
+	local svg_text, laid = layout_svg.render_svg(graph, {
+		orientation = state.orientation,
+	})
+	state.svg_layers = laid.layers
+	local hash = tern.sha256(svg_text)
+	if hash ~= state.svg_hash then
+		state.svg_hash = hash
+		state.svg_blob = cx:blob(svg_text, "image/svg+xml")
+		state.svg_w = laid.width
+		state.svg_h = laid.height
+	end
+end
 
-	local run = load_active_run(state)
+local function apply_index_snapshot(state: MapState, snap: IndexSnapshot, block_pane: number)
+	local mapped_sid = snap.map_sessions[tostring(block_pane)]
+	if mapped_sid ~= nil then
+		state.my_session_id = mapped_sid
+	elseif state.my_session_id == nil and snap.current_session_id ~= nil then
+		state.my_session_id = snap.current_session_id
+	end
+
+	local sname: string? = nil
+	if state.my_session_id ~= nil then
+		if snap.current_session_id == state.my_session_id and snap.current_session_name then
+			sname = snap.current_session_name
+		else
+			for _, e in snap.runs do
+				if e.session_id == state.my_session_id and e.session_name then
+					sname = e.session_name
+					break
+				end
+			end
+		end
+	else
+		sname = snap.current_session_name
+	end
+	if sname then
+		state.my_session_name = sname
+	end
+
+	state.last_agent_pane = snap.last_agent_pane
+	sort_runs_stable(state, snap.runs)
+	state.runs_index = snap.runs
+end
+
+local function sync_graph_and_svg(state: MapState, cx: BlockCx, force: boolean?): boolean
+	local ingests = list_ingest_files()
+	local ingest_sig = table.concat(ingests, "\n")
+	local raw_idx, raw_hash = read_index_raw()
+	local index_changed = (raw_hash ~= state.last_index_raw_hash)
+	local ingest_changed = (ingest_sig ~= state.last_ingest_sig)
+
+	local is_live_pane = string.sub(state.selected_run_id, 1, 5) == "pane:"
+	local is_static_demo = (state.selected_run_id == "demo-pkce" and not state.demo_playing)
+
+	-- Fast path #1: nothing on disk changed and no state-driven rebuild requested -> 0 decode, 0 reduce, 0 SVG
+	if
+		not force
+		and not index_changed
+		and not ingest_changed
+		and state.current_graph ~= nil
+		and (is_live_pane or is_static_demo)
+	then
+		return false
+	end
+
+	state.ingest_files = ingests
+	state.last_ingest_sig = ingest_sig
+
+	if index_changed or state.last_index_raw_hash == nil then
+		local snap = decode_index_snapshot(raw_idx, raw_hash)
+		apply_index_snapshot(state, snap, cx.pane)
+		state.last_index_raw_hash = raw_hash
+	end
+
+	-- Optional Follow Focused mode: switch automatically when user focuses another agent pane
+	if state.follow_focused and state.last_agent_pane then
+		local foc_rid = "pane:" .. tostring(state.last_agent_pane)
+		if foc_rid ~= state.selected_run_id then
+			local fe = find_entry_by_run_id(state.runs_index, foc_rid)
+			if fe and (state.session_scope == "all" or entry_in_my_session(state, fe)) then
+				state.selected_run_id = foc_rid
+				state.selected_node_id = nil
+				state.overlay_open = false
+				state.follow_latest = true
+				state.demo_playing = false
+				force = true
+			end
+		end
+	end
+
+	local filter_key = table.concat({
+		tostring(state.fold_reads),
+		tostring(state.decisions_only),
+		tostring(state.plan_outcomes_only),
+		state.orientation,
+	}, ":")
+
+	-- Fast path #2: index changed only for OTHER panes (active run's content_hash & filters unchanged)
+	local active_entry = find_entry_by_run_id(state.runs_index, state.selected_run_id)
+	if not force and active_entry and active_entry.content_hash and state.current_graph ~= nil then
+		local run_key = table.concat({
+			state.selected_run_id,
+			active_entry.content_hash,
+			active_entry.title,
+			active_entry.tab_name or "",
+			active_entry.session_name or "",
+			active_entry.state,
+			filter_key,
+		}, "|")
+		if run_key == state.active_run_hash then
+			local menu_sig = table.concat({
+				raw_hash,
+				ingest_sig,
+				state.selected_run_id,
+				state.session_scope,
+				tostring(state.follow_focused),
+			}, "|")
+			local changed = (menu_sig ~= state.last_signature)
+			state.last_signature = menu_sig
+			return changed
+		end
+	end
+
+	local run = load_active_run(state, cx)
 	local graph = reducer.reduce(run, {
 		fold_reads = state.fold_reads,
 		decisions_only = state.decisions_only,
@@ -354,27 +675,30 @@ local function sync_graph_and_svg(state: MapState, cx: BlockCx): boolean
 		state.selected_node_id = pick
 	end
 
-	local svg_text, laid = layout_svg.render_svg(graph, {
-		selected_id = state.selected_node_id,
-		orientation = state.orientation,
-	})
-	state.svg_layers = laid.layers
-	local hash = tern.sha256(svg_text)
-	if hash ~= state.svg_hash then
-		state.svg_hash = hash
-		state.svg_blob = cx:blob(svg_text, "image/svg+xml")
-		state.svg_w = laid.width
-		state.svg_h = laid.height
+	rebuild_svg_only(state, cx)
+
+	local cur_entry = find_entry_by_run_id(state.runs_index, state.selected_run_id)
+	if cur_entry and cur_entry.content_hash then
+		state.active_run_hash = table.concat({
+			state.selected_run_id,
+			cur_entry.content_hash,
+			cur_entry.title,
+			cur_entry.tab_name or "",
+			cur_entry.session_name or "",
+			cur_entry.state,
+			filter_key,
+		}, "|")
+	else
+		state.active_run_hash = nil
 	end
 
 	local sig = table.concat({
-		hash,
+		raw_hash,
+		ingest_sig,
+		state.svg_hash or "",
 		state.selected_run_id,
-		tostring(state.selected_node_id or ""),
-		tostring(state.overlay_open),
-		tostring(state.show_steps),
-		tostring(#state.runs_index),
-		tostring(#state.ingest_files),
+		state.session_scope,
+		tostring(state.follow_focused),
 		tostring(graph.state),
 		tostring(graph.progress.percent or -1),
 		tostring(#graph.checklist),
@@ -398,6 +722,39 @@ local function step_selection(state: MapState, delta: number)
 	state.selected_node_id = graph.nodes[math.clamp(cur + delta, 1, #graph.nodes)].id
 end
 
+local function format_entry_detail(entry: RunIndexEntry): string
+	local parts: { string } = {}
+	if entry.repo_name and entry.repo_name ~= "" then
+		local lt = string.lower(entry.title)
+		local lr = string.lower(entry.repo_name)
+		if lt ~= lr and not string.find(lt, lr, 1, true) then
+			table.insert(parts, entry.repo_name)
+		end
+	end
+	if type(entry.plan_total) == "number" and entry.plan_total > 0 then
+		table.insert(parts, string.format("Plan %d/%d", entry.plan_done or 0, entry.plan_total))
+	elseif type(entry.progress_pct) == "number" then
+		table.insert(parts, string.format("%s · %d%%", entry.phase or entry.state, entry.progress_pct))
+	else
+		table.insert(parts, entry.phase or entry.state)
+	end
+	if entry.tab_name and entry.pane_title and entry.pane_title ~= entry.tab_name then
+		table.insert(parts, schema.truncate(entry.pane_title, 34))
+	end
+	return table.concat(parts, " · ")
+end
+
+local function append_run_menu_item(items: { any }, state: MapState, entry: RunIndexEntry)
+	table.insert(items, {
+		id = "run=" .. entry.run_id,
+		label = schema.truncate(entry.title, 34),
+		detail = format_entry_detail(entry),
+		icon = if entry.source == "live-omp" then "app-omp" else "sparkle",
+		radio = "run",
+		checked = state.selected_run_id == entry.run_id,
+	})
+end
+
 local function build_run_menu(state: MapState, graph: TrajectoryGraph): Node
 	local items: { any } = {}
 	if state.external_file then
@@ -412,21 +769,64 @@ local function build_run_menu(state: MapState, graph: TrajectoryGraph): Node
 	end
 
 	if #state.runs_index > 0 then
-		table.insert(items, { header = "Live Tern Agents" })
+		local mine: { RunIndexEntry } = {}
+		local others: { RunIndexEntry } = {}
 		for _, entry in state.runs_index do
-			local pct = if type(entry.progress_pct) == "number" then (" · " .. tostring(entry.progress_pct) .. "%") else ""
-			local ck = if type(entry.plan_total) == "number" and entry.plan_total > 0
-				then string.format(" · Plan %d/%d", entry.plan_done or 0, entry.plan_total)
-				else ""
-			local detail = string.format("%s · %s%s%s", entry.agent or entry.source, entry.phase or entry.state, pct, ck)
-			table.insert(items, {
-				id = "run=" .. entry.run_id,
-				label = schema.truncate(entry.title, 34),
-				detail = detail,
-				icon = if entry.source == "live-omp" then "app-omp" else "sparkle",
-				radio = "run",
-				checked = state.selected_run_id == entry.run_id,
-			})
+			if entry_in_my_session(state, entry) then
+				table.insert(mine, entry)
+			else
+				table.insert(others, entry)
+			end
+		end
+
+		local cur_sname = schema.truncate(state.my_session_name or "Current", 24)
+		if #mine > 0 then
+			table.insert(items, { header = string.format("Current · %s (%d)", cur_sname, #mine) })
+			for _, entry in mine do
+				append_run_menu_item(items, state, entry)
+			end
+		elseif state.my_session_id ~= nil then
+			table.insert(items, { header = string.format("Current · %s (no agents)", cur_sname) })
+		end
+
+		local show_others = (state.session_scope == "all") or (#mine == 0)
+		if #others > 0 then
+			if show_others then
+				local group_order: { string } = {}
+				local groups: { [string]: { RunIndexEntry } } = {}
+				for _, entry in others do
+					local sname = entry.session_name or "Other"
+					if not groups[sname] then
+						groups[sname] = {}
+						table.insert(group_order, sname)
+					end
+					table.insert(groups[sname], entry)
+				end
+				for _, sname in group_order do
+					local list = groups[sname]
+					table.insert(items, { header = string.format("Session · %s (%d)", schema.truncate(sname, 24), #list) })
+					for _, entry in list do
+						append_run_menu_item(items, state, entry)
+					end
+				end
+				if #mine > 0 then
+					table.insert(items, "-")
+					table.insert(items, {
+						id = "scope=session",
+						label = "Only current session",
+						detail = string.format("Hide %d agents from other sessions (s)", #others),
+						icon = "sliders",
+					})
+				end
+			else
+				table.insert(items, "-")
+				table.insert(items, {
+					id = "scope=all",
+					label = string.format("Show other sessions (+%d)", #others),
+					detail = "List agents across all Tern sessions (s)",
+					icon = "layers",
+				})
+			end
 		end
 	end
 
@@ -559,6 +959,19 @@ local function build_header(state: MapState, graph: TrajectoryGraph): Node
 		}),
 	}
 
+	if #state.runs_index > 0 then
+		table.insert(
+			right,
+			ui.button("Follow", {
+				key = "follow_btn",
+				size = "sm",
+				on = state.follow_focused,
+				title = "Auto-follow focused agent pane (a)",
+				actions = { click = "toggle_follow" },
+			})
+		)
+	end
+
 	if graph.pane then
 		table.insert(
 			right,
@@ -679,12 +1092,32 @@ local function build_plan_outcomes_pane(graph: TrajectoryGraph): Node
 		then string.format("%d/%d", ck_done, #graph.checklist)
 		else string.format("%d/%d", p.done_steps, p.total_steps)
 
-	local summary_kv = ui.kv({
-		{ "Agent", ui.span((graph.agent or graph.source) .. (if graph.model then (" · " .. graph.model) else ""), "strong") },
-		{ "Plan", ui.span(plan_val, "accent strong") },
-		{ "Files", ui.span(tostring(#out.files_changed), "num") },
-		{ "Checks", ui.span(tostring(#out.verifications), "num") },
-	})
+	if graph.tab_name and graph.pane_title and graph.pane_title ~= graph.tab_name then
+		table.insert(
+			kids,
+			ui.node("text", {
+				key = "pane_subtitle",
+				spans = { ui.span(schema.truncate(graph.pane_title, 72), "muted") },
+			})
+		)
+	end
+
+	local fact_pairs: { { any } } = {}
+	if graph.session_name and graph.session_name ~= "" then
+		table.insert(fact_pairs, { "Session", ui.span(schema.truncate(graph.session_name, 22), "strong") })
+	end
+	if graph.repo_name and graph.repo_name ~= "" then
+		table.insert(fact_pairs, { "Repo", ui.span(schema.truncate(graph.repo_name, 22), "code") })
+	end
+	table.insert(
+		fact_pairs,
+		{ "Agent", ui.span((graph.agent or graph.source) .. (if graph.model then (" · " .. graph.model) else ""), "strong") }
+	)
+	table.insert(fact_pairs, { "Plan", ui.span(plan_val, "accent strong") })
+	table.insert(fact_pairs, { "Files", ui.span(tostring(#out.files_changed), "num") })
+	table.insert(fact_pairs, { "Checks", ui.span(tostring(#out.verifications), "num") })
+
+	local summary_kv = ui.kv(fact_pairs)
 	local skp: { [string]: any } = summary_kv.p or {}
 	skp.key = "run_facts"
 	skp.layout = "inline"
@@ -775,9 +1208,11 @@ local function build_svg_hit_layer(state: MapState): { Node }
 	for r, layer in state.svg_layers do
 		local boxes: { Node } = {}
 		for _, n in layer do
-			local cls = "tm-hit-box"
-				.. (if state.selected_node_id == n.id then " sel" else "")
-				.. (if n.kind == "prompt" then " user" else "")
+			local shape_cls = if n.kind == "prompt"
+				then " user"
+				elseif n.kind == "milestone" or n.kind == "reply" then " pill"
+				else ""
+			local cls = "tm-hit-box" .. (if state.selected_node_id == n.id then " sel" else "") .. shape_cls
 			table.insert(
 				boxes,
 				ui.el("div", {
@@ -901,7 +1336,7 @@ local function build_canvas_pane(state: MapState, graph: TrajectoryGraph): Node
 end
 
 --- Native floating `overlay` sheet in `layer` displaying full Selected Node Details!
-local function build_node_overlay(state: MapState, graph: TrajectoryGraph): Node?
+local function build_node_overlay(state: MapState, graph: TrajectoryGraph, is_narrow: boolean): Node?
 	if not state.overlay_open then
 		return nil
 	end
@@ -1145,9 +1580,9 @@ local function build_node_overlay(state: MapState, graph: TrajectoryGraph): Node
 		role = "tm.overlay",
 		side = "right",
 		variant = "inset",
-		size = "md",
+		size = if is_narrow then "sm" else "md",
 		modal = false,
-		head = string.format("#%d · %s", node.seq, schema.truncate(node.title, 38)),
+		head = string.format("#%d · %s", node.seq, schema.truncate(node.title, if is_narrow then 24 else 38)),
 		icon = schema.kind_icon(node.kind),
 		meta = table.concat(meta_parts, " · "),
 		["end"] = "layer.node_detail.close_btn",
@@ -1155,48 +1590,63 @@ local function build_node_overlay(state: MapState, graph: TrajectoryGraph): Node
 	}, children)
 end
 
-local function build_dock(state: MapState, graph: TrajectoryGraph): Node
-	local left_spans: { any } = {
-		ui.span("click node", "key"),
-		ui.span(" inspect  ", "muted"),
-		ui.span("esc", "key"),
-		ui.span(" close  ", "muted"),
-		ui.span("j/k", "key"),
-		ui.span(" step  ", "muted"),
-		ui.span("p", "key"),
-		ui.span(" plan/all  ", "muted"),
-		ui.span("d", "key"),
-		ui.span(" decisions  ", "muted"),
-		ui.span("l", "key"),
-		ui.span(" TB/LR  ", "muted"),
-		ui.span("t", "key"),
-		ui.span(" steps", "muted"),
-	}
-	if graph.source == "demo" then
-		table.insert(left_spans, ui.span("  ", "muted"))
-		table.insert(left_spans, ui.span("space", "key"))
-		table.insert(left_spans, ui.span(" play", "muted"))
-	elseif graph.pane then
-		table.insert(left_spans, ui.span("  ", "muted"))
-		table.insert(left_spans, ui.span("g", "key"))
-		table.insert(left_spans, ui.span(" focus", "muted"))
+local function build_dock(state: MapState, graph: TrajectoryGraph, is_narrow: boolean): Node
+	local left_spans: { any } = if is_narrow
+		then {
+			ui.span("click", "key"),
+			ui.span(" inspect ", "muted"),
+			ui.span("s", "key"),
+			ui.span(" scope ", "muted"),
+			ui.span("a", "key"),
+			ui.span(" follow", "muted"),
+		}
+		else {
+			ui.span("click", "key"),
+			ui.span(" inspect  ", "muted"),
+			ui.span("esc", "key"),
+			ui.span(" close  ", "muted"),
+			ui.span("j/k", "key"),
+			ui.span(" step  ", "muted"),
+			ui.span("s", "key"),
+			ui.span(" scope  ", "muted"),
+			ui.span("a", "key"),
+			ui.span(" follow  ", "muted"),
+			ui.span("l", "key"),
+			ui.span(" TB/LR", "muted"),
+		}
+	if not is_narrow then
+		if graph.source == "demo" then
+			table.insert(left_spans, ui.span("  ", "muted"))
+			table.insert(left_spans, ui.span("space", "key"))
+			table.insert(left_spans, ui.span(" play", "muted"))
+		elseif graph.pane then
+			table.insert(left_spans, ui.span("  ", "muted"))
+			table.insert(left_spans, ui.span("g", "key"))
+			table.insert(left_spans, ui.span(" focus", "muted"))
+		end
 	end
 
-	local right_info = string.format("Read-only · %d live agents · click any node for detail overlay", #state.runs_index)
+	local mine_c = 0
+	for _, e in state.runs_index do
+		if entry_in_my_session(state, e) then
+			mine_c += 1
+		end
+	end
+	local short_sess = if state.my_session_name and state.my_session_name ~= ""
+		then schema.truncate(state.my_session_name, if is_narrow then 14 else 22)
+		else nil
+	local scope_info = if short_sess
+		then string.format("%s · %d/%d", short_sess, mine_c, #state.runs_index)
+		else string.format("%d agents", #state.runs_index)
+	local follow_info = if state.follow_focused then " · Follow" else ""
+	local right_info = if is_narrow
+		then string.format("%s%s", scope_info, follow_info)
+		else string.format("Read-only · %s%s", scope_info, follow_info)
 
-	return ui.node("row", { key = "dock_bar", role = "tm.dock", justify = "between", align = "center", gap = "md" }, {
-		ui.text(left_spans),
-		ui.text({ ui.span(right_info, "muted") }),
+	return ui.node("row", { key = "dock_bar", role = "tm.dock", justify = "between", align = "center", gap = "sm" }, {
+		ui.node("text", { key = "dock_keys", role = "tm.dock-left", spans = left_spans }),
+		ui.node("text", { key = "dock_meta", role = "tm.dock-right", spans = { ui.span(right_info, "muted") } }),
 	})
-end
-
-local function open_window_action(cx: BlockCx, path: string, win: string?)
-	local url = "tern-trajectory://" .. path
-	if win then
-		cx:open(url, { window = win })
-	else
-		cx:open(url)
-	end
 end
 
 tern.block.define("map", {
@@ -1205,41 +1655,63 @@ tern.block.define("map", {
 
 	init = function(cx, args, saved)
 		ensure_dirs()
-		local runs = load_index_entries()
+		local raw_idx, raw_hash = read_index_raw()
+		local snap = decode_index_snapshot(raw_idx, raw_hash)
 		local ingests = list_ingest_files()
-		local ext_file: string? = nil
-		local initial_run = "demo-pkce"
-		local demo_step = #reducer.demo_events()
 
-		if args and #args > 0 and args[1] ~= "" then
-			local a1 = args[1]
-			if a1 == "--demo" then
-				initial_run = "demo-pkce"
-				demo_step = #reducer.demo_events()
-			elseif a1 == "--demo-play" then
-				initial_run = "demo-pkce"
-				demo_step = 3
-			elseif string.match(a1, "^pane:") or string.match(a1, "^demo") then
-				initial_run = a1
-			elseif tern.fs.exists(a1) then
-				ext_file = a1
-				initial_run = "file:" .. a1
+		local ext_file: string? = nil
+		local explicit_run: string? = nil
+		local demo_step = #reducer.demo_events()
+		local demo_playing = false
+		local arg_session_id: number? = nil
+		local arg_follow: boolean? = nil
+
+		if args then
+			for _, a in args do
+				if a == "--demo" then
+					explicit_run = "demo-pkce"
+					demo_step = #reducer.demo_events()
+				elseif a == "--demo-play" then
+					explicit_run = "demo-pkce"
+					demo_step = 3
+					demo_playing = true
+				elseif a == "--follow" then
+					arg_follow = true
+				else
+					local sid_str = string.match(a, "^%-%-session=(%d+)$")
+					if sid_str then
+						arg_session_id = tonumber(sid_str)
+					elseif string.match(a, "^pane:") or string.match(a, "^demo") then
+						explicit_run = a
+					elseif a ~= "" and tern.fs.exists(a) then
+						ext_file = a
+						explicit_run = "file:" .. a
+					end
+				end
 			end
-		elseif type(saved) == "table" and type(saved.selected_run_id) == "string" then
-			initial_run = saved.selected_run_id
-			ext_file = schema.as_str(saved.external_file)
-			demo_step = schema.as_num(saved.demo_step) or demo_step
-		elseif #runs > 0 then
-			initial_run = runs[1].run_id
 		end
 
+		local saved_scope: "session" | "all" = if type(saved) == "table" and saved.session_scope == "all"
+			then "all"
+			else "session"
+		local saved_follow = if type(saved) == "table" and saved.follow_focused == true then true else false
+		local follow_focused = if arg_follow ~= nil
+			then arg_follow
+			elseif explicit_run == "demo-pkce" or ext_file ~= nil then false
+			else saved_follow
+
 		local state: MapState = {
-			selected_run_id = initial_run,
+			selected_run_id = explicit_run or "demo-pkce",
 			external_file = ext_file,
 			selected_node_id = if type(saved) == "table" then schema.as_str(saved.selected_node_id) else nil,
 			overlay_open = false,
 			show_steps = if type(saved) == "table" and saved.show_steps == true then true else false,
 			follow_latest = if type(saved) == "table" and saved.follow_latest ~= nil then saved.follow_latest == true else true,
+			follow_focused = follow_focused,
+			session_scope = saved_scope,
+			my_session_id = arg_session_id,
+			my_session_name = nil,
+			last_agent_pane = snap.last_agent_pane,
 			fold_reads = if type(saved) == "table" and saved.fold_reads ~= nil then saved.fold_reads == true else true,
 			plan_outcomes_only = if type(saved) == "table" and saved.plan_outcomes_only ~= nil
 				then saved.plan_outcomes_only == true
@@ -1250,8 +1722,8 @@ tern.block.define("map", {
 				then saved.split_sizes
 				else { 0.25, 0.75 },
 			demo_step = demo_step,
-			demo_playing = (args and args[1] == "--demo-play") or false,
-			runs_index = runs,
+			demo_playing = demo_playing,
+			runs_index = {},
 			ingest_files = ingests,
 			current_graph = nil,
 			svg_layers = {},
@@ -1259,18 +1731,38 @@ tern.block.define("map", {
 			svg_blob = nil,
 			svg_w = 520,
 			svg_h = 300,
+			last_index_raw_hash = nil,
+			last_ingest_sig = nil,
+			active_run_hash = nil,
 			last_signature = nil,
+			capture_requested = {},
 			last_window = nil,
 			stopped = false,
 		}
 
-		sync_graph_and_svg(state, cx)
+		apply_index_snapshot(state, snap, cx.pane)
+		state.last_index_raw_hash = raw_hash
+
+		if not explicit_run then
+			if type(saved) == "table" and type(saved.selected_run_id) == "string" then
+				state.selected_run_id = saved.selected_run_id
+				state.external_file = schema.as_str(saved.external_file)
+				state.demo_step = schema.as_num(saved.demo_step) or demo_step
+			else
+				local pick = pick_default_live_entry(state)
+				if pick then
+					state.selected_run_id = pick.run_id
+				end
+			end
+		end
+
+		sync_graph_and_svg(state, cx, true)
 
 		local function poll_tick()
 			if state.stopped or not pane_alive(cx.pane) then
 				return
 			end
-			if sync_graph_and_svg(state, cx) then
+			if sync_graph_and_svg(state, cx, false) then
 				cx:render()
 			end
 			tern.timer(POLL_MS, poll_tick)
@@ -1286,7 +1778,7 @@ tern.block.define("map", {
 				if state.demo_step < total then
 					state.demo_step += 1
 					state.follow_latest = true
-					sync_graph_and_svg(state, cx)
+					sync_graph_and_svg(state, cx, true)
 					cx:render()
 				else
 					state.demo_playing = false
@@ -1317,25 +1809,38 @@ tern.block.define("map", {
 			return { main = ui.col({ ui.text("Loading trajectory…") }) }
 		end
 
-		local body_split = ui.node("split", {
-			key = "main_split",
-			variant = "hairline",
-			dir = "row",
-			sizes = state.split_sizes,
-			min = { "24ch", "36ch" },
-			grow = 1,
-		}, {
-			build_plan_outcomes_pane(graph),
-			build_canvas_pane(state, graph),
-		})
+		local is_narrow = (cx.cols > 0 and cx.cols < 72)
+		local body_split = if is_narrow
+			then ui.node("split", {
+				key = "narrow_split",
+				variant = "hairline",
+				dir = "col",
+				sizes = { 0.64, 0.36 },
+				min = { "10lines", "6lines" },
+				grow = 1,
+			}, {
+				build_canvas_pane(state, graph),
+				build_plan_outcomes_pane(graph),
+			})
+			else ui.node("split", {
+				key = "main_split",
+				variant = "hairline",
+				dir = "row",
+				sizes = state.split_sizes,
+				min = { "24ch", "36ch" },
+				grow = 1,
+			}, {
+				build_plan_outcomes_pane(graph),
+				build_canvas_pane(state, graph),
+			})
 
-		local overlay_node = build_node_overlay(state, graph)
+		local overlay_node = build_node_overlay(state, graph, is_narrow)
 		return {
 			main = ui.node("col", { key = "root", role = "tm.root", gap = "xs" }, {
 				build_header(state, graph),
 				body_split,
 			}),
-			dock = build_dock(state, graph),
+			dock = build_dock(state, graph, is_narrow),
 			layer = if overlay_node then ui.col({ overlay_node }) else nil,
 		}
 	end,
@@ -1346,10 +1851,10 @@ tern.block.define("map", {
 		if ev.ev == "select" then
 			local eid = schema.as_str(ev.id) or ""
 			if string.match(eid, "%.steps_table$") and type(ev.item) == "string" then
+				-- Pure CSS selection: 0 disk I/O, 0 reduce, 0 SVG rebuild
 				state.selected_node_id = ev.item
 				state.overlay_open = true
 				state.follow_latest = false
-				sync_graph_and_svg(state, cx)
 			elseif string.match(eid, "%.view_mode$") then
 				if ev.item == "outcomes" then
 					state.plan_outcomes_only = true
@@ -1361,7 +1866,7 @@ tern.block.define("map", {
 					state.plan_outcomes_only = false
 					state.decisions_only = false
 				end
-				sync_graph_and_svg(state, cx)
+				sync_graph_and_svg(state, cx, true)
 			end
 			return
 		end
@@ -1393,34 +1898,47 @@ tern.block.define("map", {
 			inspect_val = string.match(act, "^inspect=(.+)$") or string.match(act, "^jump=(.+)$")
 		end
 
+		local scope_val: string? = nil
+		if act == "scope" and type(ev.value) == "string" then
+			scope_val = ev.value
+		elseif type(act) == "string" then
+			scope_val = string.match(act, "^scope=(.+)$")
+		end
+
 		if run_val then
 			state.selected_run_id = run_val
 			state.selected_node_id = nil
 			state.overlay_open = false
 			state.follow_latest = true
+			state.follow_focused = false
 			state.demo_playing = false
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
+		elseif scope_val == "session" or scope_val == "all" then
+			state.session_scope = scope_val
 		elseif inspect_val then
+			-- Pure CSS selection: 0 disk I/O, 0 reduce, 0 SVG rebuild, 0 new blob
 			state.selected_node_id = inspect_val
 			state.overlay_open = true
 			state.follow_latest = false
-			sync_graph_and_svg(state, cx)
 		elseif act == "close_overlay" then
 			state.overlay_open = false
 		elseif act == "prev_node" then
 			step_selection(state, -1)
-			sync_graph_and_svg(state, cx)
 		elseif act == "next_node" then
 			step_selection(state, 1)
-			sync_graph_and_svg(state, cx)
 		elseif act == "toggle_orient" then
 			state.orientation = if state.orientation == "TB" then "LR" else "TB"
-			sync_graph_and_svg(state, cx)
+			rebuild_svg_only(state, cx)
 		elseif act == "toggle_fold" then
 			state.fold_reads = not state.fold_reads
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "toggle_steps" then
 			state.show_steps = not state.show_steps
+		elseif act == "toggle_follow" then
+			state.follow_focused = not state.follow_focused
+			if state.follow_focused then
+				sync_graph_and_svg(state, cx, true)
+			end
 		elseif act == "demo_toggle" then
 			local total = #reducer.demo_events()
 			if not state.demo_playing and state.demo_step >= total then
@@ -1428,25 +1946,25 @@ tern.block.define("map", {
 			end
 			state.demo_playing = not state.demo_playing
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "demo_step" then
 			state.demo_playing = false
 			state.demo_step = math.min(#reducer.demo_events(), state.demo_step + 1)
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "demo_reset" then
 			state.demo_playing = false
 			state.demo_step = 1
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "demo_full" then
 			state.demo_playing = false
 			state.demo_step = #reducer.demo_events()
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "refresh" then
 			open_window_action(cx, "refresh", state.last_window)
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 		elseif act == "focus_agent" then
 			local g = state.current_graph
 			if g and g.pane then
@@ -1472,34 +1990,41 @@ tern.block.define("map", {
 			return true
 		elseif name == "j" or name == "down" or name == "right" then
 			step_selection(state, 1)
-			sync_graph_and_svg(state, cx)
 			return true
 		elseif name == "k" or name == "up" or name == "left" then
 			step_selection(state, -1)
-			sync_graph_and_svg(state, cx)
+			return true
+		elseif name == "s" then
+			state.session_scope = if state.session_scope == "session" then "all" else "session"
+			return true
+		elseif name == "a" then
+			state.follow_focused = not state.follow_focused
+			if state.follow_focused then
+				sync_graph_and_svg(state, cx, true)
+			end
 			return true
 		elseif name == "p" then
 			state.plan_outcomes_only = not state.plan_outcomes_only
 			state.decisions_only = false
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "d" then
 			state.decisions_only = not state.decisions_only
 			if state.decisions_only then
 				state.plan_outcomes_only = false
 			end
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "f" then
 			state.fold_reads = not state.fold_reads
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "t" then
 			state.show_steps = not state.show_steps
 			return true
 		elseif name == "l" then
 			state.orientation = if state.orientation == "TB" then "LR" else "TB"
-			sync_graph_and_svg(state, cx)
+			rebuild_svg_only(state, cx)
 			return true
 		elseif name == "space" and state.selected_run_id == "demo-pkce" then
 			local total = #reducer.demo_events()
@@ -1508,17 +2033,17 @@ tern.block.define("map", {
 			end
 			state.demo_playing = not state.demo_playing
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "n" and state.selected_run_id == "demo-pkce" then
 			state.demo_playing = false
 			state.demo_step = math.min(#reducer.demo_events(), state.demo_step + 1)
 			state.follow_latest = true
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "r" then
 			open_window_action(cx, "refresh", state.last_window)
-			sync_graph_and_svg(state, cx)
+			sync_graph_and_svg(state, cx, true)
 			return true
 		elseif name == "g" then
 			local g = state.current_graph
@@ -1545,6 +2070,8 @@ tern.block.define("map", {
 			selected_node_id = state.selected_node_id,
 			show_steps = state.show_steps,
 			follow_latest = state.follow_latest,
+			follow_focused = state.follow_focused,
+			session_scope = state.session_scope,
 			fold_reads = state.fold_reads,
 			plan_outcomes_only = state.plan_outcomes_only,
 			decisions_only = state.decisions_only,

@@ -164,6 +164,10 @@
 	background: transparent;
 }
 
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box.pill {
+	border-radius: 13px;
+}
+
 .sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box.user {
 	border-radius: 14px;
 }
@@ -171,6 +175,17 @@
 .sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box:hover {
 	box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px rgb(from var(--accent) r g b / 16%);
 	background: rgb(from var(--accent) r g b / 5%);
+}
+
+/* Pure-CSS selected node ring — zero SVG rebuild & zero blob allocation on click! */
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box.sel {
+	box-shadow: inset 0 0 0 2.3px var(--accent), 0 0 0 4px rgb(from var(--accent) r g b / 28%);
+	background: rgb(from var(--accent) r g b / 5%);
+}
+
+.sf-main[data-surface='plugin.trajectory.map'] .tm-hit-box.sel:hover {
+	box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 5px rgb(from var(--accent) r g b / 34%);
+	background: rgb(from var(--accent) r g b / 7%);
 }
 
 /* Live-mounted SVG typography & active pulse */
@@ -184,20 +199,12 @@
 	stroke: var(--ink-pen);
 }
 
-.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user.tm-selected .tm-card-bg {
-	stroke: var(--accent);
-}
-
 .sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-outer {
 	stroke: var(--ink-pen);
 }
 
 .sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-tail {
 	fill: var(--ink-pen);
-}
-
-.sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user.tm-selected .tm-user-tail {
-	fill: var(--accent);
 }
 
 .sf-main[data-surface='plugin.trajectory.map'] .sf-img-svg .tm-node-user .tm-user-pill {
@@ -260,7 +267,7 @@
 	overflow: auto;
 }
 
-/* Compact single-line dock */
+/* Compact single-line dock — never overlaps at any split width */
 .sf-dock[data-surface='plugin.trajectory.map'] {
 	border-top: 1px solid var(--l2);
 	padding: 3px 10px;
@@ -268,8 +275,24 @@
 	flex-direction: row;
 	justify-content: space-between;
 	align-items: center;
+	overflow: hidden;
 }
 
-.sf-dock[data-surface='plugin.trajectory.map'] > .sf-text {
+.sf-dock[data-surface='plugin.trajectory.map'] [data-role='tm.dock'] {
+	width: 100%;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.sf-dock[data-surface='plugin.trajectory.map'] [data-role='tm.dock-left'] {
 	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.sf-dock[data-surface='plugin.trajectory.map'] [data-role='tm.dock-right'] {
+	white-space: nowrap;
+	flex: none;
 }

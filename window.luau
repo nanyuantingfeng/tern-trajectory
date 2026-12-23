@@ -33,20 +33,217 @@ local cached_entries: { [number]: RunIndexEntry } = {}
 local cached_checklists: { [number]: { ChecklistItem } } = {}
 local last_index_hash: string? = nil
 local last_chrome_sig: string? = nil
+local last_agent_pane: number? = nil
+local current_session_id: number? = nil
+local current_session_name: string? = nil
 local rr_cursor = 1
 local poll_scheduled = false
 
-local function write_if_changed(path: string, content: string): boolean
-	local h = tern.sha256(content)
-	if written_hashes[path] == h then
+local function is_trajectory_map_pane(p: any): boolean
+	if type(p) ~= "table" then
 		return false
 	end
-	local ok = pcall(tern.fs.write, path, content)
-	if ok then
-		written_hashes[path] = h
-		return true
+	local b = p.block
+	return b == "trajectory.map" or b == "plugin.trajectory.map"
+end
+
+type LayoutContext = {
+	session_by_id: { [number]: SessionInfo },
+	tab_by_id: { [number]: TabInfo },
+	tab_by_pane: { [number]: TabInfo },
+	pane_by_id: { [number]: PaneInfo },
+	focused_pane: number?,
+	current_session_id: number?,
+	current_session_name: string?,
+	has_open_map: boolean,
+	map_sessions: { [string]: number },
+}
+
+local function collect_layout_context(cx: WindowCx): LayoutContext
+	local session_by_id: { [number]: SessionInfo } = {}
+	local tab_by_id: { [number]: TabInfo } = {}
+	local tab_by_pane: { [number]: TabInfo } = {}
+	local pane_by_id: { [number]: PaneInfo } = {}
+	local map_sessions: { [string]: number } = {}
+	local has_open_map = false
+
+	local ok_foc, foc = pcall(function()
+		return cx.session:focused()
+	end)
+	local focused_pane: number? = if ok_foc and type(foc) == "number" then foc else nil
+
+	local cur_sid: number? = nil
+	local cur_sname: string? = nil
+	local ok_sess, sessions = pcall(function()
+		return cx.session:sessions()
+	end)
+	if ok_sess and type(sessions) == "table" then
+		for _, s in sessions do
+			if type(s) == "table" and type(s.id) == "number" then
+				session_by_id[s.id] = s
+				if s.current == true then
+					cur_sid = s.id
+					cur_sname = schema.as_str(s.name)
+				end
+			end
+		end
 	end
-	return false
+
+	local ok_tabs, tabs = pcall(function()
+		return cx.session:tabs()
+	end)
+	if ok_tabs and type(tabs) == "table" then
+		for _, t in tabs do
+			if type(t) == "table" and type(t.id) == "number" then
+				tab_by_id[t.id] = t
+				if type(t.pane) == "number" then
+					tab_by_pane[t.pane] = t
+				end
+			end
+		end
+	end
+
+	local ok_panes, panes = pcall(function()
+		return cx.session:panes()
+	end)
+	if ok_panes and type(panes) == "table" then
+		for _, p in panes do
+			if type(p) == "table" and type(p.pane) == "number" then
+				pane_by_id[p.pane] = p
+				if is_trajectory_map_pane(p) then
+					has_open_map = true
+					local tid = if type(p.tab) == "number" then p.tab else nil
+					local t = (if tid then tab_by_id[tid] else nil) or tab_by_pane[p.pane]
+					if t and type(t.session) == "number" then
+						map_sessions[tostring(p.pane)] = t.session
+					end
+				end
+			end
+		end
+	end
+
+	-- Fallback: derive current session from focused pane when SessionInfo.current is absent
+	if not cur_sid and focused_pane then
+		local fp = pane_by_id[focused_pane]
+		local ftid = if fp and type(fp.tab) == "number" then fp.tab else nil
+		local ft = (if ftid then tab_by_id[ftid] else nil) or tab_by_pane[focused_pane]
+		if ft and type(ft.session) == "number" then
+			cur_sid = ft.session
+			local sinfo = session_by_id[ft.session]
+			cur_sname = if sinfo then schema.as_str(sinfo.name) else nil
+		end
+	end
+
+	current_session_id = cur_sid
+	current_session_name = cur_sname
+
+	return {
+		session_by_id = session_by_id,
+		tab_by_id = tab_by_id,
+		tab_by_pane = tab_by_pane,
+		pane_by_id = pane_by_id,
+		focused_pane = focused_pane,
+		current_session_id = cur_sid,
+		current_session_name = cur_sname,
+		has_open_map = has_open_map,
+		map_sessions = map_sessions,
+	}
+end
+
+type ResolvedPaneMeta = {
+	display_title: string,
+	tab_name: string?,
+	pane_title: string?,
+	session_id: number?,
+	session_name: string?,
+	tab_id: number?,
+	tab_pos: number?,
+	cwd: string,
+	repo_name: string?,
+	is_current_session: boolean,
+	source: "live-omp" | "live-acp",
+	agent_label: string,
+}
+
+local function clean_opt_str(v: any): string?
+	if type(v) ~= "string" then
+		return nil
+	end
+	local trimmed = string.gsub(v, "^%s+", "")
+	trimmed = string.gsub(trimmed, "%s+$", "")
+	if trimmed == "" then
+		return nil
+	end
+	return trimmed
+end
+
+local function resolve_pane_meta(cx: WindowCx, pane_id: number, ag: any, lctx: LayoutContext): ResolvedPaneMeta
+	local p = lctx.pane_by_id[pane_id]
+	local tid: number? = if p and type(p.tab) == "number" then p.tab else nil
+	if not tid then
+		local ok_to, found_tid = pcall(function()
+			return cx.session:tab_of(pane_id)
+		end)
+		if ok_to and type(found_tid) == "number" then
+			tid = found_tid
+		end
+	end
+	local t = (if tid then lctx.tab_by_id[tid] else nil) or lctx.tab_by_pane[pane_id]
+
+	local sid: number? = if t and type(t.session) == "number" then t.session else nil
+	local sinfo = if sid then lctx.session_by_id[sid] else nil
+	local sname: string? = if sinfo
+		then clean_opt_str(sinfo.name)
+		elseif p and p.parked == true then "Parked"
+		else nil
+
+	local tab_name = if t then clean_opt_str(t.name) else nil
+	local pane_title = (if p then clean_opt_str(p.title) else nil) or (if t then clean_opt_str(t.title) else nil)
+	local cwd = schema.as_str(ag.cwd)
+		or (if p then schema.as_str(p.cwd) else nil)
+		or (if t then schema.as_str(t.cwd) else nil)
+		or ""
+	local repo_name = schema.repo_name(cwd)
+
+	-- Tern tab bar display priority: user-assigned TabInfo.name > PaneInfo.title > repo basename
+	local display_title = tab_name or pane_title or repo_name or ("Agent #" .. tostring(pane_id))
+	local is_cur = (sid ~= nil and lctx.current_session_id ~= nil and sid == lctx.current_session_id)
+
+	local cmd = schema.as_str(ag.command)
+	local detect_src = string.lower((pane_title or "") .. " " .. display_title)
+	local source: "live-omp" | "live-acp" = "live-omp"
+	local agent_label = "omp"
+	if cmd and not string.find(string.lower(cmd), "omp", 1, true) then
+		source = "live-acp"
+		agent_label = cmd
+	elseif string.find(detect_src, "antigravity", 1, true) then
+		source = "live-acp"
+		agent_label = "antigravity"
+	elseif string.find(detect_src, "claude", 1, true) then
+		source = "live-acp"
+		agent_label = "claude"
+	elseif string.find(detect_src, "codex", 1, true) then
+		source = "live-acp"
+		agent_label = "codex"
+	elseif string.find(detect_src, "copilot", 1, true) then
+		source = "live-acp"
+		agent_label = "copilot"
+	end
+
+	return {
+		display_title = display_title,
+		tab_name = tab_name,
+		pane_title = pane_title,
+		session_id = sid,
+		session_name = sname,
+		tab_id = if t then t.id else tid,
+		tab_pos = if t and type(t.position) == "number" then t.position else nil,
+		cwd = cwd,
+		repo_name = repo_name,
+		is_current_session = is_cur,
+		source = source,
+		agent_label = agent_label,
+	}
 end
 
 local function spans_to_text(spans: any): string
@@ -513,7 +710,12 @@ local function extract_transcript_events(
 	return events, checklist, last_reply
 end
 
-local function flush_index(live_panes: { [number]: boolean }, now_ms: number)
+local function flush_index(
+	live_panes: { [number]: boolean },
+	lctx: LayoutContext,
+	now_ms: number,
+	write_disk: boolean
+)
 	local runs: { RunIndexEntry } = {}
 	local sig_parts: { string } = {}
 	for pane_id, entry in cached_entries do
@@ -522,10 +724,14 @@ local function flush_index(live_panes: { [number]: boolean }, now_ms: number)
 			table.insert(
 				sig_parts,
 				string.format(
-					"%d:%s:%s:%s:%d/%d",
+					"%d:%s:%s:%s:%s:%s:%d:%s:%d/%d",
 					pane_id,
 					entry.state,
+					entry.title,
+					entry.session_name or "",
+					if entry.is_current_session then "1" else "0",
 					entry.phase or "",
+					entry.tab_pos or 0,
 					tostring(entry.progress_pct or -1),
 					entry.plan_done or 0,
 					entry.plan_total or 0
@@ -534,65 +740,79 @@ local function flush_index(live_panes: { [number]: boolean }, now_ms: number)
 		else
 			cached_entries[pane_id] = nil
 			cached_checklists[pane_id] = nil
+			written_hashes[RUNS_DIR .. "/pane-" .. tostring(pane_id) .. ".json"] = nil
 		end
 	end
 
-	local idx_json = tern.json.encode({
-		updated_at = now_ms,
-		runs = tern.json.array(runs),
-	})
-	local ih = tern.sha256(idx_json)
-	if ih ~= last_index_hash then
-		if pcall(tern.fs.write, INDEX_FILE, idx_json) then
-			last_index_hash = ih
+	-- Deterministic order so semantic hash stays identical when nothing changed
+	table.sort(runs, function(a, b)
+		local ac = if a.is_current_session then 1 else 0
+		local bc = if b.is_current_session then 1 else 0
+		if ac ~= bc then
+			return ac > bc
+		end
+		local as = a.session_name or ""
+		local bs = b.session_name or ""
+		if as ~= bs then
+			return as < bs
+		end
+		local at = a.tab_pos or 9999
+		local bt = b.tab_pos or 9999
+		if at ~= bt then
+			return at < bt
+		end
+		return (a.pane or 0) < (b.pane or 0)
+	end)
+
+	-- Gate index.json disk I/O to when a Trajectory Map block is open (or being opened)
+	if write_disk then
+		local payload = {
+			current_session_id = lctx.current_session_id,
+			current_session_name = lctx.current_session_name,
+			focused_pane = lctx.focused_pane,
+			last_agent_pane = last_agent_pane,
+			map_sessions = lctx.map_sessions,
+			runs = tern.json.array(runs),
+		}
+		local semantic_json = tern.json.encode(payload)
+		local ih = tern.sha256(semantic_json)
+		if ih ~= last_index_hash then
+			local out_json = tern.json.encode({
+				updated_at = now_ms,
+				current_session_id = lctx.current_session_id,
+				current_session_name = lctx.current_session_name,
+				focused_pane = lctx.focused_pane,
+				last_agent_pane = last_agent_pane,
+				map_sessions = lctx.map_sessions,
+				runs = tern.json.array(runs),
+			})
+			if pcall(tern.fs.write, INDEX_FILE, out_json) then
+				last_index_hash = ih
+			end
 		end
 	end
 
 	table.sort(sig_parts)
-	local csig = table.concat(sig_parts, "|")
+	local csig = tostring(lctx.current_session_id or 0)
+		.. "#"
+		.. tostring(lctx.focused_pane or 0)
+		.. "#"
+		.. table.concat(sig_parts, "|")
 	if csig ~= last_chrome_sig then
 		last_chrome_sig = csig
 		pcall(tern.chrome.refresh)
 	end
 end
 
-local function capture_one_agent(
-	cx: WindowCx,
-	ag: any,
-	title_by_pane: { [number]: string },
-	now_ms: number
-)
+local function capture_one_agent(cx: WindowCx, ag: any, meta: ResolvedPaneMeta, now_ms: number)
 	local pane_id = ag.pane
 	local ag_state_raw = schema.as_str(ag.state) or "idle"
-	local cmd = schema.as_str(ag.command)
 	local model = schema.as_str(ag.model)
-	local cwd = schema.as_str(ag.cwd) or ""
 	local last_msg = schema.as_str(ag.last_message)
-	local pane_title = title_by_pane[pane_id]
-	local display_title = if pane_title and pane_title ~= ""
-		then pane_title
-		elseif cwd ~= "" then schema.short_path(cwd)
-		else ("Agent #" .. tostring(pane_id))
-
-	local lower_title = string.lower(display_title)
-	local source: "live-omp" | "live-acp" = "live-omp"
-	local agent_label = "omp"
-	if cmd and not string.find(string.lower(cmd), "omp", 1, true) then
-		source = "live-acp"
-		agent_label = cmd
-	elseif string.find(lower_title, "antigravity", 1, true) then
-		source = "live-acp"
-		agent_label = "antigravity"
-	elseif string.find(lower_title, "claude", 1, true) then
-		source = "live-acp"
-		agent_label = "claude"
-	elseif string.find(lower_title, "codex", 1, true) then
-		source = "live-acp"
-		agent_label = "codex"
-	elseif string.find(lower_title, "copilot", 1, true) then
-		source = "live-acp"
-		agent_label = "copilot"
-	end
+	local display_title = meta.display_title
+	local source = meta.source
+	local agent_label = meta.agent_label
+	local cwd = meta.cwd
 
 	-- 1. Direct `dock` read (<0.5ms) for live Execution Plan checklist
 	local checklist = extract_dock_checklist(cx, pane_id)
@@ -717,33 +937,59 @@ local function capture_one_agent(
 	local final_summary = last_reply or (if last_msg then schema.utf8_slice(last_msg, 520) else nil)
 	local run_id = "pane:" .. tostring(pane_id)
 	local file_name = "pane-" .. tostring(pane_id) .. ".json"
+	local file_path = RUNS_DIR .. "/" .. file_name
+	local prev = cached_entries[pane_id]
+
+	-- Hash semantic payload (excluding wall-clock updated_at) so idle panes trigger zero disk writes
 	local record: RunRecord = {
 		run_id = run_id,
 		title = display_title,
+		tab_name = meta.tab_name,
+		pane_title = meta.pane_title,
+		session_id = meta.session_id,
+		session_name = meta.session_name,
+		repo_name = meta.repo_name,
 		source = source,
 		pane = pane_id,
 		cwd = cwd,
 		agent = agent_label,
 		model = model,
 		state = run_state,
-		updated_at = now_ms,
+		updated_at = 0,
 		events = events,
 		checklist = if plan_total > 0 then checklist else nil,
 		final_summary = final_summary,
 	}
 
-	write_if_changed(RUNS_DIR .. "/" .. file_name, tern.json.encode(record))
+	local sem_hash = tern.sha256(tern.json.encode(record))
+	local entry_updated_at = if prev and prev.updated_at then prev.updated_at else now_ms
+	if written_hashes[file_path] ~= sem_hash then
+		record.updated_at = now_ms
+		if pcall(tern.fs.write, file_path, tern.json.encode(record)) then
+			written_hashes[file_path] = sem_hash
+			entry_updated_at = now_ms
+		end
+	end
 
 	cached_entries[pane_id] = {
 		run_id = run_id,
 		title = display_title,
+		tab_name = meta.tab_name,
+		pane_title = meta.pane_title,
+		session_id = meta.session_id,
+		session_name = meta.session_name,
+		tab_id = meta.tab_id,
+		tab_pos = meta.tab_pos,
+		repo_name = meta.repo_name,
+		is_current_session = meta.is_current_session,
+		content_hash = sem_hash,
 		source = source,
 		pane = pane_id,
 		cwd = cwd,
 		agent = agent_label,
 		model = model,
 		state = run_state,
-		updated_at = now_ms,
+		updated_at = entry_updated_at,
 		file = file_name,
 		node_count = #events,
 		progress_pct = pct,
@@ -754,30 +1000,22 @@ local function capture_one_agent(
 	}
 end
 
-local function capture_step(cx: WindowCx, target_pane: number?, max_deep: number): boolean
+local function capture_step(cx: WindowCx, target_pane: number?, max_deep: number, force_disk: boolean?): (boolean, boolean)
 	ensure_dirs()
 	local started = tern.now()
+	local lctx = collect_layout_context(cx)
+
 	local ok_list, agents = pcall(function()
 		return cx.agents:list()
 	end)
 	if not ok_list or type(agents) ~= "table" then
-		return false
-	end
-
-	local title_by_pane: { [number]: string } = {}
-	local ok_panes, panes = pcall(function()
-		return cx.session:panes()
-	end)
-	if ok_panes and type(panes) == "table" then
-		for _, p in panes do
-			if type(p) == "table" and type(p.pane) == "number" and type(p.title) == "string" then
-				title_by_pane[p.pane] = p.title
-			end
-		end
+		return false, lctx.has_open_map
 	end
 
 	local now_ms = math.floor(tern.now())
 	local live_panes: { [number]: boolean } = {}
+	local meta_by_pane: { [number]: ResolvedPaneMeta } = {}
+	local allow_deep = (lctx.has_open_map or force_disk == true) and max_deep > 0
 	local queue: { any } = {}
 	local any_active = false
 
@@ -787,39 +1025,91 @@ local function capture_step(cx: WindowCx, target_pane: number?, max_deep: number
 		end
 		local pid = ag.pane
 		live_panes[pid] = true
+		if lctx.focused_pane == pid then
+			last_agent_pane = pid
+		end
+
 		local st = schema.as_str(ag.state) or "idle"
 		if st == "working" or st == "waiting_input" then
 			any_active = true
 		end
 
-		if not cached_entries[pid] then
-			local cwd = schema.as_str(ag.cwd) or ""
-			local ptitle = title_by_pane[pid]
-			local cmd = schema.as_str(ag.command)
-			local is_omp = (cmd == nil or string.find(cmd, "omp", 1, true) ~= nil)
+		local meta = resolve_pane_meta(cx, pid, ag, lctx)
+		meta_by_pane[pid] = meta
+
+		local existing = cached_entries[pid]
+		local file_path = RUNS_DIR .. "/pane-" .. tostring(pid) .. ".json"
+		if not existing then
 			cached_entries[pid] = {
 				run_id = "pane:" .. tostring(pid),
-				title = if ptitle and ptitle ~= "" then ptitle else schema.short_path(cwd),
-				source = if is_omp then "live-omp" else "live-acp",
+				title = meta.display_title,
+				tab_name = meta.tab_name,
+				pane_title = meta.pane_title,
+				session_id = meta.session_id,
+				session_name = meta.session_name,
+				tab_id = meta.tab_id,
+				tab_pos = meta.tab_pos,
+				repo_name = meta.repo_name,
+				is_current_session = meta.is_current_session,
+				content_hash = written_hashes[file_path],
+				source = meta.source,
 				pane = pid,
-				cwd = cwd,
-				agent = if is_omp then "omp" else (cmd or "acp"),
+				cwd = meta.cwd,
+				agent = meta.agent_label,
 				model = schema.as_str(ag.model),
 				state = st,
 				updated_at = now_ms,
 				file = "pane-" .. tostring(pid) .. ".json",
-				phase = st,
+				phase = if st == "working"
+					then "Working"
+					elseif st == "waiting_input" then "Waiting"
+					else "Idle",
 			}
+		else
+			-- Always refresh Tab/Session/Title/State metadata immediately (pure in-memory, 0 surface I/O)
+			existing.title = meta.display_title
+			existing.tab_name = meta.tab_name
+			existing.pane_title = meta.pane_title
+			existing.session_id = meta.session_id
+			existing.session_name = meta.session_name
+			existing.tab_id = meta.tab_id
+			existing.tab_pos = meta.tab_pos
+			existing.repo_name = meta.repo_name
+			existing.is_current_session = meta.is_current_session
+			existing.cwd = meta.cwd
+			existing.agent = meta.agent_label
+			existing.model = schema.as_str(ag.model) or existing.model
+			if st == "working" or st == "waiting_input" or st == "exited" then
+				existing.state = st
+				existing.phase = if st == "working"
+					then "Working"
+					elseif st == "waiting_input" then "Waiting"
+					else "Exited"
+			elseif st == "idle" and existing.state ~= "done" then
+				existing.state = "idle"
+				existing.phase = "Idle"
+			end
 		end
 
-		if target_pane and pid == target_pane then
-			table.insert(queue, 1, ag)
-		elseif st == "working" or st == "waiting_input" or not written_hashes[RUNS_DIR .. "/pane-" .. tostring(pid) .. ".json"] then
-			table.insert(queue, ag)
+		if allow_deep then
+			if target_pane and pid == target_pane then
+				table.insert(queue, 1, ag)
+			elseif
+				st == "working"
+				or st == "waiting_input"
+				or (meta.is_current_session and not written_hashes[file_path])
+			then
+				table.insert(queue, ag)
+			end
 		end
 	end
 
-	if #agents > 0 then
+	-- Clear last_agent_pane if that agent closed
+	if last_agent_pane and not live_panes[last_agent_pane] then
+		last_agent_pane = nil
+	end
+
+	if allow_deep and #agents > 0 then
 		if rr_cursor > #agents then
 			rr_cursor = 1
 		end
@@ -830,21 +1120,26 @@ local function capture_step(cx: WindowCx, target_pane: number?, max_deep: number
 		end
 	end
 
-	local captured = 0
-	local seen_q: { [number]: boolean } = {}
-	for _, ag in queue do
-		if captured >= max_deep or (tern.now() - started) > 16 then
-			break
-		end
-		if not seen_q[ag.pane] then
-			seen_q[ag.pane] = true
-			capture_one_agent(cx, ag, title_by_pane, now_ms)
-			captured += 1
+	if allow_deep then
+		local captured = 0
+		local seen_q: { [number]: boolean } = {}
+		for _, ag in queue do
+			if captured >= max_deep or (tern.now() - started) > 16 then
+				break
+			end
+			if not seen_q[ag.pane] then
+				seen_q[ag.pane] = true
+				local meta = meta_by_pane[ag.pane]
+				if meta then
+					capture_one_agent(cx, ag, meta, now_ms)
+					captured += 1
+				end
+			end
 		end
 	end
 
-	flush_index(live_panes, now_ms)
-	return any_active
+	flush_index(live_panes, lctx, now_ms, lctx.has_open_map or force_disk == true)
+	return any_active, lctx.has_open_map
 end
 
 local function ensure_poll_loop()
@@ -857,28 +1152,57 @@ local function ensure_poll_loop()
 			poll_scheduled = false
 			return
 		end
-		local active = capture_step(cx, nil, 1)
-		local delay = if active then 1100 else 2500
+		local active, has_map = capture_step(cx, nil, 1, false)
+		-- Idle throttle: 3s pure in-memory metadata check when no Trajectory Map is open
+		local delay = if not has_map then 3000 elseif active then 1100 else 2500
 		tern.timer(delay, tick)
 	end
 	tern.timer(350, tick)
 end
 
 tern.on("window_start", function(cx)
-	capture_step(cx, cx.session:focused(), 1)
+	capture_step(cx, cx.session:focused(), 1, false)
 	ensure_poll_loop()
 end)
 
+tern.on("focus", function(ev, cx)
+	local pid = ev.pane
+	if type(pid) == "number" and cached_entries[pid] then
+		last_agent_pane = pid
+	end
+	capture_step(cx, if type(pid) == "number" then pid else nil, 1, false)
+end)
+
+tern.on("title", function(_ev, cx)
+	capture_step(cx, nil, 0, false)
+end)
+
+tern.on("cwd", function(_ev, cx)
+	capture_step(cx, nil, 0, false)
+end)
+
+tern.on("tab_created", function(_ev, cx)
+	capture_step(cx, nil, 0, false)
+end)
+
+tern.on("tab_closed", function(_ev, cx)
+	capture_step(cx, nil, 0, false)
+end)
+
+tern.on("pane_created", function(ev, cx)
+	capture_step(cx, if type(ev.pane) == "number" then ev.pane else nil, 1, false)
+end)
+
 tern.on("agent_state", function(ev, cx)
-	capture_step(cx, ev.pane, 1)
+	capture_step(cx, ev.pane, 1, false)
 end)
 
 tern.on("agent_finished", function(ev, cx)
-	capture_step(cx, ev.pane, 1)
+	capture_step(cx, ev.pane, 1, false)
 end)
 
 tern.on("pane_closed", function(_ev, cx)
-	capture_step(cx, nil, 0)
+	capture_step(cx, nil, 0, false)
 end)
 
 ensure_poll_loop()
@@ -903,12 +1227,22 @@ local function summarize_for_chrome(focused_pane: number?): (string, string, num
 		table.insert(list, entry)
 	end
 	table.sort(list, function(a, b)
+		local ac = if a.is_current_session then 1 else 0
+		local bc = if b.is_current_session then 1 else 0
+		if ac ~= bc then
+			return ac > bc
+		end
 		local aw = if a.state == "waiting_input" then 2 elseif a.state == "working" then 1 else 0
 		local bw = if b.state == "waiting_input" then 2 elseif b.state == "working" then 1 else 0
 		if aw ~= bw then
 			return aw > bw
 		end
-		return (a.updated_at or 0) > (b.updated_at or 0)
+		local at = a.tab_pos or 9999
+		local bt = b.tab_pos or 9999
+		if at ~= bt then
+			return at < bt
+		end
+		return (a.pane or 0) < (b.pane or 0)
 	end)
 
 	local focused = if focused_pane then cached_entries[focused_pane] else nil
@@ -972,7 +1306,10 @@ local function summarize_for_chrome(focused_pane: number?): (string, string, num
 				then "warn"
 				elseif focused.state == "working" then "accent"
 				else "ok",
-			actions = { { id = "open_run", label = "Open" } },
+			actions = {
+				{ id = "open_run", label = "Tab" },
+				{ id = "open_beside", label = "Beside" },
+			},
 		})
 	end
 
@@ -994,9 +1331,12 @@ local function summarize_for_chrome(focused_pane: number?): (string, string, num
 			if e.pane then
 				table.insert(acts, { id = "focus_run", label = "Focus" })
 			end
+			local sess_tag = if not e.is_current_session and e.session_name
+				then schema.truncate(e.session_name, 14)
+				else (e.agent or "agent")
 			table.insert(rows, {
 				id = e.run_id,
-				label = schema.truncate(e.agent or "agent", 12),
+				label = schema.truncate(sess_tag, 14),
 				text = string.format("%s · %s", schema.truncate(e.title, 28), pt),
 				tone = rtone,
 				actions = acts,
@@ -1039,6 +1379,20 @@ tern.chrome.widget("trajectory", {
 	end,
 })
 
+local function build_open_args(target_run: string?, follow_focused: boolean): { string }
+	local args: { string } = {}
+	if target_run and target_run ~= "" then
+		table.insert(args, target_run)
+	end
+	if current_session_id then
+		table.insert(args, "--session=" .. tostring(current_session_id))
+	end
+	if follow_focused then
+		table.insert(args, "--follow")
+	end
+	return args
+end
+
 tern.on("widget_action", function(ev, cx)
 	if ev.widget ~= "trajectory" then
 		return false
@@ -1046,8 +1400,14 @@ tern.on("widget_action", function(ev, cx)
 	if ev.act == "open_demo" then
 		cx:new_block("trajectory.map", { "--demo" }, "tab")
 		return true
-	elseif ev.act == "open_run" and type(ev.row) == "string" then
-		cx:new_block("trajectory.map", { ev.row }, "tab")
+	elseif (ev.act == "open_run" or ev.act == "open_beside") and type(ev.row) == "string" then
+		local pid = tonumber(string.match(ev.row, "^pane:(%d+)$"))
+		capture_step(cx, pid, 2, true)
+		if ev.act == "open_beside" then
+			cx:new_block("trajectory.map", build_open_args(ev.row, true), "beside", { ratio = 0.45 })
+		else
+			cx:new_block("trajectory.map", build_open_args(ev.row, false), "tab")
+		end
 		return true
 	elseif ev.act == "focus_run" and type(ev.row) == "string" then
 		local pid = tonumber(string.match(ev.row, "^pane:(%d+)$"))
@@ -1066,8 +1426,14 @@ tern.route.link(function(link, cx)
 		return nil
 	end
 
+	local cap_pane = tonumber(string.match(rest, "^capture%?pane=(%d+)$"))
+	if cap_pane then
+		capture_step(cx, cap_pane, 1, true)
+		return { handled = true }
+	end
+
 	if rest == "refresh" then
-		capture_step(cx, cx.session:focused(), 2)
+		capture_step(cx, last_agent_pane or cx.session:focused(), 3, true)
 		cx:toast("info", "Trajectory synced", "Captured latest agent plan & outcomes")
 		return { handled = true }
 	end
@@ -1121,7 +1487,35 @@ tern.route.open(function(req, _cx)
 	return nil
 end)
 
--- Palette commands & shortcuts (default open in NEW TAB for full-window 3-column space!)
+-- Palette commands & shortcuts (default open in NEW TAB for full-window space; also offers Beside split!)
+local function pick_open_target(focused: number?): string?
+	if focused and cached_entries[focused] then
+		return "pane:" .. tostring(focused)
+	end
+	if last_agent_pane then
+		local le = cached_entries[last_agent_pane]
+		if le and (current_session_id == nil or le.session_id == current_session_id) then
+			return "pane:" .. tostring(last_agent_pane)
+		end
+	end
+	-- Prefer first agent in the current session (lowest tab_pos) before falling back globally
+	local best: RunIndexEntry? = nil
+	for _, e in cached_entries do
+		if current_session_id ~= nil and e.session_id == current_session_id then
+			if not best or (e.tab_pos or 9999) < (best.tab_pos or 9999) then
+				best = e
+			end
+		end
+	end
+	if best then
+		return best.run_id
+	end
+	if last_agent_pane and cached_entries[last_agent_pane] then
+		return "pane:" .. tostring(last_agent_pane)
+	end
+	return nil
+end
+
 tern.command({
 	id = "open",
 	title = "Open Trajectory Map",
@@ -1129,12 +1523,19 @@ tern.command({
 	keys = { "cmd+alt+shift+m" },
 	run = function(cx)
 		local focused = cx.session:focused()
-		capture_step(cx, focused, 1)
-		local args: { string } = {}
-		if focused and cached_entries[focused] then
-			args = { "pane:" .. tostring(focused) }
-		end
-		cx:new_block("trajectory.map", args, "tab")
+		capture_step(cx, focused or last_agent_pane, 2, true)
+		cx:new_block("trajectory.map", build_open_args(pick_open_target(focused), false), "tab")
+	end,
+})
+
+tern.command({
+	id = "open-beside",
+	title = "Open Trajectory Map (Beside)",
+	icon = "flow",
+	run = function(cx)
+		local focused = cx.session:focused()
+		capture_step(cx, focused or last_agent_pane, 2, true)
+		cx:new_block("trajectory.map", build_open_args(pick_open_target(focused), true), "beside", { ratio = 0.45 })
 	end,
 })
 
@@ -1153,7 +1554,7 @@ tern.command({
 	icon = "canvas",
 	run = function(cx)
 		local focused = cx.session:focused()
-		capture_step(cx, focused, 1)
+		capture_step(cx, focused, 1, true)
 		local run_record: RunRecord? = nil
 		if focused then
 			local path = RUNS_DIR .. "/pane-" .. tostring(focused) .. ".json"

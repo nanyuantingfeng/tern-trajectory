@@ -306,7 +306,6 @@ end
 --- border, tinted fill (via styles.css `.tm-node-user`), and a solid filled `USER` pill badge.
 function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, LayoutResult)
 	local orientation: "TB" | "LR" = if opts and opts.orientation then opts.orientation else "TB"
-	local selected_id = if opts then opts.selected_id else nil
 	local laid = M.layout(graph, orientation)
 
 	local w = laid.width
@@ -334,7 +333,6 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 		{ id = "arr-rework", color = "var(--warning)" },
 		{ id = "arr-decision", color = "var(--c4)" },
 		{ id = "arr-user", color = "var(--c5)" },
-		{ id = "arr-active", color = "var(--accent)" },
 	}
 	for _, m in markers do
 		push(
@@ -373,16 +371,7 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 		return table.concat(buf, "\n"), laid
 	end
 
-	local highlight_edge: { [string]: boolean } = {}
-	if selected_id then
-		for _, e in graph.edges do
-			if e.from == selected_id or e.to == selected_id then
-				highlight_edge[e.id] = true
-			end
-		end
-	end
-
-	-- Layer 1: Edges
+	-- Layer 1: Edges (selection-independent so clicking nodes never rebuilds the SVG)
 	push('<g class="tm-edges">')
 	for _, e in graph.edges do
 		local fb = laid.box_by_id[e.from]
@@ -391,24 +380,17 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 			continue
 		end
 
-		local is_hl = highlight_edge[e.id] == true
 		local from_user = fb.node.kind == "prompt"
 		local to_user = tb.node.kind == "prompt"
-		local stroke = if is_hl
-			then "var(--accent)"
-			elseif from_user or to_user then "var(--c5)"
-			else edge_color_var(e.kind)
-		local marker = if is_hl
-			then "arr-active"
-			elseif from_user or to_user then "arr-user"
-			else ("arr-" .. e.kind)
-		local sw = if is_hl then "2.2" elseif e.kind == "rework" then "1.8" else "1.4"
+		local stroke = if from_user or to_user then "var(--c5)" else edge_color_var(e.kind)
+		local marker = if from_user or to_user then "arr-user" else ("arr-" .. e.kind)
+		local sw = if e.kind == "rework" then "1.8" else "1.4"
 		local dash = if e.kind == "rework"
 			then ' stroke-dasharray="6 4"'
 			elseif to_user then ' stroke-dasharray="2 3"'
 			elseif e.kind == "fork" then ' stroke-dasharray="3 2"'
 			else ""
-		local opacity = if selected_id and not is_hl then "0.52" else "0.92"
+		local opacity = "0.90"
 
 		local path_d: string
 		local lx: number
@@ -501,52 +483,36 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 	end
 	push("</g>")
 
-	-- Layer 2: Nodes
+	-- Layer 2: Nodes (selection ring rendered via pure CSS on `.tm-hit-box.sel`)
 	push('<g class="tm-nodes">')
 	for _, box in laid.boxes do
 		local n = box.node
-		local is_sel = selected_id == n.id
 		local is_user = n.kind == "prompt"
 		local accent = status_color_var(n.status, n.kind)
 
 		if is_user then
 			-- Distinct USER MESSAGE node: warm tinted speech-bubble card + dashed outer frame + filled USER pill
-			local state_cls = "tm-node tm-node-user tm-st-" .. n.status .. (if is_sel then " tm-selected" else "")
+			local state_cls = "tm-node tm-node-user tm-st-" .. n.status
 			push(string.format('<g class="%s">', state_cls))
 
-			-- Outer dashed frame (or stronger selection halo when selected)
-			if is_sel then
-				push(
-					string.format(
-						'<rect class="tm-sel-ring" x="%d" y="%d" width="%d" height="%d" rx="18" fill="none" stroke="var(--accent)" stroke-width="2.4" opacity="0.45"/>',
-						box.x - 5,
-						box.y - 5,
-						box.w + 10,
-						box.h + 10
-					)
+			push(
+				string.format(
+					'<rect class="tm-user-outer" x="%d" y="%d" width="%d" height="%d" rx="17" fill="none" stroke="var(--c5)" stroke-width="1.1" stroke-dasharray="4 3" opacity="0.55"/>',
+					box.x - 4,
+					box.y - 4,
+					box.w + 8,
+					box.h + 8
 				)
-			else
-				push(
-					string.format(
-						'<rect class="tm-user-outer" x="%d" y="%d" width="%d" height="%d" rx="17" fill="none" stroke="var(--c5)" stroke-width="1.1" stroke-dasharray="4 3" opacity="0.55"/>',
-						box.x - 4,
-						box.y - 4,
-						box.w + 8,
-						box.h + 8
-					)
-				)
-			end
+			)
 
 			-- Main speech-bubble body (styles.css tints .tm-node-user .tm-card-bg with Tern --ink-pen)
 			push(
 				string.format(
-					'<rect class="tm-card-bg" x="%d" y="%d" width="%d" height="%d" rx="14" fill="var(--surface)" stroke="%s" stroke-width="%s"/>',
+					'<rect class="tm-card-bg" x="%d" y="%d" width="%d" height="%d" rx="14" fill="var(--surface)" stroke="var(--c5)" stroke-width="2.0"/>',
 					box.x,
 					box.y,
 					box.w,
-					box.h,
-					if is_sel then "var(--accent)" else "var(--c5)",
-					if is_sel then "2.4" else "2.0"
+					box.h
 				)
 			)
 
@@ -554,14 +520,13 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 			local ty = box.y + math.floor(box.h / 2)
 			push(
 				string.format(
-					'<polygon class="tm-user-tail" points="%d,%d %d,%d %d,%d" fill="%s"/>',
+					'<polygon class="tm-user-tail" points="%d,%d %d,%d %d,%d" fill="var(--c5)"/>',
 					box.x - 7,
 					ty,
 					box.x + 1,
 					ty - 5,
 					box.x + 1,
-					ty + 5,
-					if is_sel then "var(--accent)" else "var(--c5)"
+					ty + 5
 				)
 			)
 
@@ -621,36 +586,20 @@ function M.render_svg(graph: TrajectoryGraph, opts: RenderOptions?): (string, La
 			push("</g>")
 		else
 			-- Standard Agent / Decision / Tool / Outcome card
-			local stroke = if is_sel
-				then "var(--accent)"
-				elseif n.is_decision or n.status == "error" or n.status == "waiting" then accent
+			local stroke = if n.is_decision or n.status == "error" or n.status == "waiting"
+				then accent
 				else "var(--border)"
-			local sw = if is_sel
-				then "2.3"
-				elseif n.is_decision or n.status == "running" or n.status == "waiting" then "1.7"
-				else "1.1"
+			local sw = if n.is_decision or n.status == "running" or n.status == "waiting" then "1.7" else "1.1"
 			local rx = if n.kind == "milestone" or n.kind == "reply" then 13 else 9
 			local state_cls = "tm-node tm-kind-"
 				.. n.kind
 				.. " tm-st-"
 				.. n.status
-				.. (if is_sel then " tm-selected" else "")
 				.. (if n.is_decision then " tm-decision" else "")
 
 			push(string.format('<g class="%s">', state_cls))
 
-			if is_sel then
-				push(
-					string.format(
-						'<rect class="tm-sel-ring" x="%d" y="%d" width="%d" height="%d" rx="%d" fill="none" stroke="var(--accent)" stroke-width="2" opacity="0.38"/>',
-						box.x - 4,
-						box.y - 4,
-						box.w + 8,
-						box.h + 8,
-						rx + 3
-					)
-				)
-			elseif n.status == "running" or n.status == "waiting" then
+			if n.status == "running" or n.status == "waiting" then
 				push(
 					string.format(
 						'<rect class="tm-pulse" x="%d" y="%d" width="%d" height="%d" rx="%d" fill="none" stroke="%s" stroke-width="2" opacity="0.45"/>',
